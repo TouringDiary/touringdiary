@@ -4,6 +4,7 @@ import { supabase } from '../services/supabaseClient';
 import type { AiQuota } from '../types/ai';
 import type { CitySummary, User } from '../types/index';
 import { getGuestUser } from '../utils/userUtils';
+import { aiQuotaSubjectId, readAiQuota } from './aiQuotaSubject';
 
 interface UserContextType {
   user: User;
@@ -11,6 +12,7 @@ interface UserContextType {
   cityManifest: CitySummary[];
   isLoadingManifest: boolean;
   connectionError: boolean;
+  profileUnavailableMessage: string | null;
   handleLogout: () => void;
 
   // AI Quota
@@ -50,6 +52,7 @@ export function UserProvider({ children }: { children?: ReactNode }) {
     cityManifest,
     isLoadingManifest,
     connectionError,
+    profileUnavailableMessage,
     showLevelUp,
     closeLevelUp,
     showOnboarding,
@@ -57,22 +60,40 @@ export function UserProvider({ children }: { children?: ReactNode }) {
   } = useAppInitialization(currentMode);
 
   const [aiQuota, setAiQuota] = React.useState<AiQuota | null>(null);
+  const quotaUserId = aiQuotaSubjectId(user);
+  const quotaRequestRef = React.useRef(0);
 
   const refreshAiQuota = React.useCallback(async () => {
-    if (!user || user.role === 'guest') {
+    const requestId = ++quotaRequestRef.current;
+    if (quotaUserId === null) {
       setAiQuota(null);
       return;
     }
     try {
       const { data, error } = await supabase.rpc('get_current_ai_quota', {
-        p_user_id: user.id,
+        p_user_id: quotaUserId,
       });
+      if (requestId !== quotaRequestRef.current) return;
       if (error) throw error;
-      setAiQuota(data as unknown as AiQuota);
+      const quota = readAiQuota(data);
+      if (!quota) {
+        console.error('[UserContext] Quota payload rejected');
+        setAiQuota(null);
+        return;
+      }
+      setAiQuota(quota);
     } catch (err) {
+      if (requestId !== quotaRequestRef.current) return;
       console.error('[UserContext] Error fetching quota:', err);
+      setAiQuota(null);
     }
-  }, [user.id, user.role]);
+  }, [quotaUserId]);
+
+  React.useEffect(() => {
+    quotaRequestRef.current += 1;
+    setAiQuota(null);
+    if (quotaUserId === null) return;
+  }, [quotaUserId]);
 
   // Inizializzazione completata
   React.useEffect(() => {
@@ -101,6 +122,7 @@ export function UserProvider({ children }: { children?: ReactNode }) {
       cityManifest,
       isLoadingManifest,
       connectionError,
+      profileUnavailableMessage,
       handleLogout,
       aiQuota,
       refreshAiQuota,
@@ -116,6 +138,7 @@ export function UserProvider({ children }: { children?: ReactNode }) {
       cityManifest,
       isLoadingManifest,
       connectionError,
+      profileUnavailableMessage,
       handleLogout,
       aiQuota,
       refreshAiQuota,

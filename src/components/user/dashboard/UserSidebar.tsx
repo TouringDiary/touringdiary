@@ -3,7 +3,7 @@ import {
   Bell,
   Briefcase,
   LogOut,
-  Map,
+  Map as MapIcon,
   MessageSquare,
   Settings,
   Share2,
@@ -16,6 +16,7 @@ import {
 import { CountBadge } from '@/components/ui/CountBadge';
 import { useBusinessContext } from '@/context/BusinessContext';
 import type { BizDashboardTab, DashboardTab, UserDashboardTab } from '@/hooks/useAppRouter';
+import { useReferralProgramEnabled } from '@/hooks/useReferralProgramEnabled';
 
 interface Props {
   activeTab: string;
@@ -38,6 +39,7 @@ export const UserSidebar = ({
   hasActiveRequests,
   unreadMessagesCount = 0,
 }: Props) => {
+  const referralEnabled = useReferralProgramEnabled();
   const { userBusinesses } = useBusinessContext();
   /** ID tab tipizzati sul dominio condiviso `USER_DASHBOARD_TABS` / `BIZ_DASHBOARD_TABS` (useAppRouter). */
   const openUserTab = (tab: UserDashboardTab) => onTabChange(tab);
@@ -49,6 +51,7 @@ export const UserSidebar = ({
       <button
         type="button"
         onClick={() => openUserTab('overview_user')}
+        aria-current={activeTab === 'overview_user' ? 'page' : undefined}
         className={`w-full text-left px-4 py-3 rounded-xl flex items-center gap-3 font-bold text-lg transition-all ${activeTab === 'overview_user' ? 'bg-slate-800 text-white shadow-md border border-slate-700' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
       >
         <User className="w-5 h-5" /> Account
@@ -57,14 +60,16 @@ export const UserSidebar = ({
       <button
         type="button"
         onClick={() => openUserTab('trips')}
+        aria-current={activeTab === 'trips' ? 'page' : undefined}
         className={`w-full text-left px-4 py-3 rounded-xl flex items-center gap-3 font-bold text-lg transition-all ${activeTab === 'trips' ? 'bg-slate-800 text-white shadow-md border border-slate-700' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
       >
-        <Map className="w-5 h-5" /> I Miei Viaggi
+        <MapIcon className="w-5 h-5" /> I Miei Viaggi
       </button>
 
       <button
         type="button"
         onClick={() => openUserTab('suitcases')}
+        aria-current={activeTab === 'suitcases' ? 'page' : undefined}
         className={`w-full text-left px-4 py-3 rounded-xl flex items-center gap-3 font-bold text-lg transition-all ${activeTab === 'suitcases' ? 'bg-slate-800 text-white shadow-md border border-slate-700' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
       >
         <Briefcase className="w-5 h-5" /> Le mie Valigie
@@ -73,6 +78,7 @@ export const UserSidebar = ({
       <button
         type="button"
         onClick={() => openUserTab('sharing')}
+        aria-current={activeTab === 'sharing' ? 'page' : undefined}
         className={`w-full text-left px-4 py-3 rounded-xl flex items-center gap-3 font-bold text-lg transition-all ${activeTab === 'sharing' ? 'bg-slate-800 text-white shadow-md border border-slate-700' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
       >
         <Share2 className="w-5 h-5" /> Condivisione
@@ -81,6 +87,7 @@ export const UserSidebar = ({
       <button
         type="button"
         onClick={() => openUserTab('friends')}
+        aria-current={activeTab === 'friends' ? 'page' : undefined}
         className={`w-full text-left px-4 py-3 rounded-xl flex items-center gap-3 font-bold text-lg transition-all ${activeTab === 'friends' ? 'bg-slate-800 text-white shadow-md border border-slate-700' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
       >
         <UserPlus className="w-5 h-5" /> Amici
@@ -89,6 +96,7 @@ export const UserSidebar = ({
       <button
         type="button"
         onClick={() => openUserTab('notifications')}
+        aria-current={activeTab === 'notifications' ? 'page' : undefined}
         className={`w-full text-left px-4 py-3 rounded-xl flex items-center justify-between font-bold text-lg transition-all ${activeTab === 'notifications' ? 'bg-slate-800 text-white shadow-md border border-slate-700' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
       >
         <div className="flex items-center gap-3">
@@ -100,18 +108,22 @@ export const UserSidebar = ({
       <button
         type="button"
         onClick={() => openUserTab('wallet')}
+        aria-current={activeTab === 'wallet' ? 'page' : undefined}
         className={`w-full text-left px-4 py-3 rounded-xl flex items-center gap-3 font-bold text-lg transition-all ${activeTab === 'wallet' ? 'bg-slate-800 text-white shadow-md border border-slate-700' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
       >
         <Wallet className="w-5 h-5" /> Il mio Wallet
       </button>
 
-      <button
-        type="button"
-        onClick={() => openUserTab('referral')}
-        className={`w-full text-left px-4 py-3 rounded-xl flex items-center gap-3 font-bold text-lg transition-all ${activeTab === 'referral' ? 'bg-indigo-600 text-white shadow-md border border-indigo-500' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
-      >
-        <Users className="w-5 h-5" /> Porta un Amico
-      </button>
+      {referralEnabled ? (
+        <button
+          type="button"
+          onClick={() => openUserTab('referral')}
+          aria-current={activeTab === 'referral' ? 'page' : undefined}
+          className={`w-full text-left px-4 py-3 rounded-xl flex items-center gap-3 font-bold text-lg transition-all ${activeTab === 'referral' ? 'bg-indigo-600 text-white shadow-md border border-indigo-500' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
+        >
+          <Users className="w-5 h-5" /> Porta un Amico
+        </button>
+      ) : null}
 
       <div className="h-px bg-slate-800 my-2"></div>
 
@@ -121,9 +133,9 @@ export const UserSidebar = ({
           {/* MINIMAL BUSINESS HEADER */}
           <div className="px-1 mb-2">
             <div className="flex items-center justify-between px-2">
-              <label className="text-[10px] font-black text-slate-500 uppercase tracking-[0.2em]">
+              <p className="text-[10px] font-black text-slate-500 uppercase tracking-[0.2em]">
                 Le Tue Attività
-              </label>
+              </p>
               {userBusinesses.length > 1 && (
                 <CountBadge
                   count={userBusinesses.length}
@@ -139,6 +151,7 @@ export const UserSidebar = ({
           <button
             type="button"
             onClick={() => openBizTab('overview_biz')}
+            aria-current={activeTab === 'overview_biz' ? 'page' : undefined}
             className={`w-full text-left px-4 py-3 rounded-xl flex items-center gap-3 font-bold text-lg transition-all ${activeTab === 'overview_biz' ? 'bg-indigo-600 text-white shadow-md border border-indigo-500' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
           >
             <BarChart3 className="w-5 h-5" /> Business Stats
@@ -146,6 +159,7 @@ export const UserSidebar = ({
           <button
             type="button"
             onClick={() => openBizTab('bottega')}
+            aria-current={activeTab === 'bottega' ? 'page' : undefined}
             className={`w-full text-left px-4 py-3 rounded-xl flex items-center gap-3 font-bold text-lg transition-all ${activeTab === 'bottega' ? 'bg-indigo-600 text-white shadow-md border border-indigo-500' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
           >
             <Store className="w-5 h-5" /> La Mia Bottega
@@ -159,6 +173,7 @@ export const UserSidebar = ({
           <button
             type="button"
             onClick={() => openBizTab('messages')}
+            aria-current={activeTab === 'messages' ? 'page' : undefined}
             className={`w-full text-left px-4 py-3 rounded-xl flex items-center justify-between font-bold text-lg transition-all ${activeTab === 'messages' ? 'bg-blue-600 text-white shadow-md border border-blue-500' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
           >
             <div className="flex items-center gap-3">
@@ -182,6 +197,7 @@ export const UserSidebar = ({
       <button
         type="button"
         onClick={() => openUserTab('settings')}
+        aria-current={activeTab === 'settings' ? 'page' : undefined}
         className={`w-full text-left px-4 py-3 rounded-xl flex items-center gap-3 font-bold text-lg transition-all ${activeTab === 'settings' ? 'bg-slate-800 text-white shadow-md border border-slate-700' : 'text-slate-400 hover:text-white hover:bg-slate-800/50'}`}
       >
         <Settings className="w-5 h-5" /> Impostazioni

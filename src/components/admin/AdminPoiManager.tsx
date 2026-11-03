@@ -171,6 +171,7 @@ export const AdminPoiManager: React.FC<AdminPoiManagerProps> = ({
           actions.refreshData();
         }}
         isProcessing={generator.isProcessing}
+        sessionPersistenceFailed={generator.sessionPersistenceFailed}
         logs={generator.processLog}
         reports={generator.stepReports}
         cityName={cityName}

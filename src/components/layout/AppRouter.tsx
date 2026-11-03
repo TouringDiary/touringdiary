@@ -8,9 +8,11 @@ import { useUser } from '@/context/UserContext';
 import { useNavigation } from '@/context/useNavigation';
 import { buildHomeShelf } from '@/domain/city/homeShelf';
 import { useAppRouter } from '@/hooks/useAppRouter';
-import { getShopByVat } from '../../services/shopService';
+import { useUnpublishedCityGate } from '@/hooks/useUnpublishedCityGate';
 import { PLAN_TYPES, type PlanType } from '../../constants/planTypes';
+import { getShopByVat } from '../../services/shopService';
 import type { PointOfInterest } from '../../types/index';
+import { CityCatalogUnavailableNotice } from '../city/CityCatalogUnavailableNotice';
 import { HomeContent } from '../home/HomeContent';
 
 const isPlanType = (value: string | undefined): value is PlanType =>
@@ -71,6 +73,8 @@ const MainContent: React.FC = () => {
   const location = useLocation();
 
   const router = useAppRouter();
+  const unpublishedGate = useUnpublishedCityGate(router.citySlug, activeCityId, isLoadingManifest);
+  const visibleCityId = activeCityId || unpublishedGate.adminCityId;
 
   // CatalogRest (manifest completo) — sorgente dati, NON gate del first paint (DOC-38 §S.4).
   const publicManifest = useMemo(() => cityManifest || [], [cityManifest]);
@@ -155,7 +159,7 @@ const MainContent: React.FC = () => {
     );
   }
 
-  if (router.citySlug && !activeCityId && isLoadingManifest) {
+  if (router.citySlug && !visibleCityId && (isLoadingManifest || unpublishedGate.checking)) {
     return (
       <div className="h-[60vh] flex flex-col items-center justify-center gap-4">
         <Loader2 className="w-12 h-12 text-amber-500 animate-spin" />
@@ -184,10 +188,25 @@ const MainContent: React.FC = () => {
           cityId={contextCityId}
           cityName={isAroundMeShop ? 'Around Me' : city?.name || 'Campania'}
           cityIds={territoryIds}
+          territory={
+            isAroundMeShop && aroundMeTerritory?.coords && aroundMeTerritory.explorationRadiusKm
+              ? {
+                  center: aroundMeTerritory.coords,
+                  radiusKm: aroundMeTerritory.explorationRadiusKm,
+                }
+              : null
+          }
           onBack={handleSmartBack}
           onOpenPoiDetail={handleSmartPoiClick}
           onOpenSponsor={(type) =>
-            openModal('sponsor', isPlanType(type) ? { sponsorType: type } : {})
+            openModal(
+              'sponsor',
+              type === 'shop'
+                ? { sponsorTier: 'shop' }
+                : isPlanType(type)
+                  ? { sponsorType: type }
+                  : { sponsorTier: type },
+            )
           }
           isSidebarOpen={isSidebarOpen}
           initialShopVat={targetShopVat}
@@ -207,7 +226,6 @@ const MainContent: React.FC = () => {
           onBack={handleSmartBack}
           onToggleLocation={() => openModal('gpsAlert')}
           onAddToItinerary={(poi) => openModal('add', { poi })}
-          onRemoveFromItinerary={() => {}}
           onOpenPoiDetail={handleSmartPoiClick}
           onOpenReview={(poi) => openModal('review', { poi })}
           onSwitchCity={navigateToCity}
@@ -226,16 +244,19 @@ const MainContent: React.FC = () => {
     );
   }
 
-  if (activeCityId) {
+  if (unpublishedGate.blocked) {
+    return <CityCatalogUnavailableNotice onBack={goHome} />;
+  }
+
+  if (visibleCityId && !activeShopId && !virtualCity) {
     return (
       <Suspense fallback={<PageLoader />}>
         <CityDetailContent
-          key={activeCityId}
-          cityId={activeCityId}
+          key={visibleCityId}
+          cityId={visibleCityId}
           onBack={goBack}
           onToggleLocation={() => openModal('gpsAlert')}
           onAddToItinerary={(poi) => openModal('add', { poi })}
-          onRemoveFromItinerary={() => {}}
           onOpenPoiDetail={handleSmartPoiClick}
           onOpenReview={(poi) => openModal('review', { poi })}
           onSwitchCity={navigateToCity}

@@ -1,6 +1,14 @@
 # Image status / Wikimedia — stato AS-IS
 
-Aggiornato: 2026-10-06.
+Fotografia AS-IS: 2026-10-07. Versione precedente di questo file: 2026-10-06.
+
+**Ruolo:** evidenza specialistica del 2026-10-07 su stati del file, segnalazioni immagine, validazione Wikimedia, resolver D-22, City Hero e CANCELLA FOTO. Non è il registro del delta. Le sezioni 16–19 di questo file non assegnano lavoro: il lavoro aperto è solo in `AI_IMAGE_MANAGEMENT_REQUIREMENTS_RECONCILIATION.md`.  
+**Decisioni:** `AI_IMAGE_MANAGEMENT_MASTER_PLAN.md`.  
+Questo perimetro non copre Sponsor, merge, City Delete, Magic Add, Safe-Art e decommission.
+
+Questa rilettura ha confrontato il testo del 2026-10-06 con i file del repository (resolver, reader City Hero, servizi di upload Admin, migration `20261002219000`). Non è stata rieseguita `npx supabase migration list`. Non sono stati eseguiti RPC, contract test, smoke, browser, né una `SELECT` sulle righe in quella data. La registrazione Local/Remote citata sotto resta quella del 2026-10-06.
+
+I conteggi del 2026-10-11 stanno nel registro di riconciliazione, non in questo file. Questo file non è stato riscritto come censimento.
 
 Come leggere lo stato di ogni affermazione:
 
@@ -182,6 +190,26 @@ Una Wikimedia entra solo se:
 
 `media_assets_with_usage_count` conta `active_usage_count` solo sugli assignment `is_current` e `assignment_status = active`. Un RIPRISTINATO non entra in quel conteggio. È il catalogo admin, non il resolver pubblico. Il modale CANCELLA FOTO non usa questa vista: conta le righe restituite da `listMediaAssetUsages`, senza filtro di stato.
 
+## 10 bis. City Hero
+
+Il resolver della hero di città non è D-22. È `resolveCityHeroDisplayUrl` in `src/domain/city/resolveCityHeroDisplayUrl.ts`. Il reader è `src/services/city/cityHeroReadService.ts`. Comportamento **DOCUMENTATO** in questi file e nella migration sotto. Esecuzione nel browser e sui dati reali, in questa fotografia: **NON VERIFICATA**.
+
+Ordine in `CITY_HERO_TIER_ORDER`:
+
+Admin → Real/Wikimedia → Community → AI → Placeholder.
+
+Non c'è lo Sponsor. È la differenza principale rispetto a D-22.
+
+`verified_real` sta nel gradino Real/Wikimedia e non dipende dal toggle. Un'origine `wikimedia` entra in quel gradino solo se `wikimediaHeroPublicEnabled` è true. Community e AI non guardano il toggle. L'URL di un candidato è `buildPublicStorageUrl(bucket, path)`. Il placeholder è l'impostazione di piattaforma `SETTINGS_KEYS.HERO_IMAGE`, non un placeholder di categoria.
+
+La colonna `cities.hero_image` non è un candidato. `adminColumnUrl` viene usato solo se non c'è un candidato Admin il cui URL pubblico coincide con quella colonna (uguaglianza oppure stesso bucket e path). In `cityHeroReadService` la colonna è passata solo se `hero_status` è `real`, l'URL non è vuoto, e nessun candidato di origine `admin` — anche non pubblicabile — ha lo stesso oggetto. L'upload che scrive quella colonna è `uploadPublicMedia` / `uploadPublicMediaDetailed`: il commento del servizio lo descrive come upload legacy, senza assignment e senza ciclo di vita `media_assets`. `TabMedia.updateHeroState` scrive `heroImage` e `hero_status` sulla città. `AdminImageInput`, dopo l'upload in `admin_uploads`, imposta `image_status` a `real`. `loadCityHeroAdminUrl` non parte se `hero_image` è già valorizzato. Tutto questo è **DOCUMENTATO**. Non è una prova che una città specifica mostri quell'immagine.
+
+Contratto degli assignment città, nella funzione di upsert di `20261002219000_replaced_assignment_does_not_retire_asset.sql`: se `entity_type` è `city` e `entity_id` è diverso da `city_id`, la funzione solleva `City hero: entity_id deve coincidere con city_id.` Il ruolo ammesso in quella funzione è `primary` o `gallery`. Gallery fotografica e import Wikimedia città scrivono `entityType` `city`, `entityId` e `cityId` uguali a `cities.id`, ruolo `gallery`.
+
+Il reader della hero filtra: `entity_type = city`, `entity_id` nell'elenco delle città, `city_id` nello stesso elenco, `assignment_role = gallery`, `is_current = true`, `assignment_status` in `active` o `restored`. Summary e details usano entrambi `buildHeroContextFromRows` e `resolveCityHeroDisplayUrl`. Il summary usa i campi già in memoria. Il detail rilegge `wikimedia_hero_public_enabled`, `hero_image` e `hero_status`. `details.heroImage` è una stringa (URL oppure stringa vuota). Sul summary `heroImage` può restare assente. `heroAsset` resta quello già sull'oggetto solo se il suo URL coincide con l'URL vincitore; altrimenti viene riletto dai metadati città già presenti, non dalla riga `media_assets` del vincitore. Una query assignment e una lettura asset per invocazione. Gli errori vengono rilanciati.
+
+Questa sezione non era nell'audit del 2026-10-06. Il codice e la migration c'erano già. L'assenza nel documento precedente è un buco di fotografia, non una funzionalità nuova del 2026-10-07.
+
 ## 11. Wikimedia e verifica AI
 
 `record_image_verification_run` non mette un'origine `wikimedia` in `verify_ai_image`. La coda VERIFICARE IMMAGINE AI e la validazione Wikimedia restano separate. `20261002170000` corregge il tipo `city_id` della coda AI. Non è la coda Wikimedia.
@@ -318,3 +346,70 @@ Browser, smoke, contract test e lettura delle righe (una `SELECT` sulle tabelle)
 - `asset_status = restored` resta nel vocabolario ed è etichettato RIATTIVATO.
 - Il placeholder non è un bersaglio di CANCELLA FOTO.
 - L'ordine D-22 non è stato cambiato da CANCELLA FOTO. La cascata si ricalcola perché l'assignment cancellato non è più candidato.
+- L'ordine City Hero della sezione 10 bis è un resolver diverso. Non è stato modificato in questa fotografia.
+
+## 16. Cosa è cambiato dall'ultimo audit
+
+Ultimo testo di questo file: 2026-10-06. Rilettura: 2026-10-07, solo sul repository.
+
+### Completato / implementato
+
+Nessuna funzione nuova risulta entrata nel codice tra il testo del 2026-10-06 e questa rilettura. CANCELLA FOTO, `admin_blocked`, `wikimedia_validated`, l'uscita dalla quarantena in validazione e il rifiuto `entity_id` / `city_id` sulla città erano già nei file citati allora o nella migration `20261002219000`. La sezione 10 bis li rende visibili in questo documento. Non li promuove a verificati a runtime.
+
+### Cambiato
+
+Il documento. Manca, nella versione del 2026-10-06, la hero di città. Il resolver e il reader non risultano cambiati in questa rilettura rispetto al codice letto il 2026-10-07: l'ordine è Admin, Real/Wikimedia, Community, AI, Placeholder; la colonna `hero_image` è un ingresso separato; il doppio filtro `entity_id` e `city_id` è nel reader e l'uguaglianza è imposta dalla migration.
+
+Le sezioni 1–9 e 11–15 del 2026-10-06 restano il testo di riferimento. In questa passata non sono state rilette funzione per funzione. Una ricerca nei file ha ritrovato, il 2026-10-07, queste ancore, senza rieseguire le funzioni: `set_media_asset_admin_block` in `20261002217000`; `Questa immagine è già stata segnalata.` in `20261002218000`; `hard_delete_media_photo` in `20261005143000`; l’update di `wikimedia_validated` e il blocco che alza i file `suspended` in `20261005123000`. Questo conferma che quelle stringhe sono ancora nei file. Non è l’esecuzione. L’ordine D-22 è stato ricontrollato in `poiImageD22Resolver.ts` e coincide con il testo della sezione 10. La lista `supabase migration list` non è stata ripetuta: quella verifica resta datata 2026-10-06.
+
+### Ancora aperto
+
+- Effetto del blocco `DO` di `20261005123000` sulle righe già validate e ancora in quarantena: **NON VERIFICATO**.
+- Esecuzione di CANCELLA FOTO, delle policy Storage e del contract test: **NON VERIFICATA**.
+- Esecuzione pubblica di D-22 e della hero di città: **NON VERIFICATA**.
+- Smoke `mf3`, `mf4`, `smoke-image-mgmt-phase1-unit.ts`: i file esistono. In questa attività non sono stati lanciati. Esito: **NON VERIFICATO**.
+
+## 17. Classificazione del debito citato prima
+
+| Voce | Classe |
+| --- | --- |
+| Modello file / utilizzo, `admin_blocked`, `wikimedia_validated` | A. Implementato nel repository. Runtime delle RPC: B, non verificato in questa fotografia |
+| KO → `restored`, OK → `removed`, una segnalazione aperta | A nel SQL citato. Esecuzione: B |
+| Validazione singola e massiva, uscita da quarantena su `suspended` | A. Effetto del `DO` storico: F |
+| D-22 ordine e condizioni | A nel resolver. Esecuzione pubblica: B |
+| City Hero, `entity_id` = `city_id`, colonna Admin autonoma | A. Contratto SQL e reader letti. Browser: B |
+| CANCELLA FOTO | A. `migration list` del 2026-10-06 verifica la registrazione, non una cancellazione di prova. Runtime: B |
+| `is_media_asset_publicly_usable` senza `admin_blocked` e senza `wikimedia_validated` | A. Resta così. Non è il resolver pubblico |
+| Migration `20261002211000` e `20261002214000` | E. Ancora assenti. Non sono lavoro aperto |
+| Conteggio `active_usage_count` che esclude `restored` | A nel catalogo. Non è un bug del resolver |
+
+## 18. Backlog derivato dall'AS-IS
+
+### P0
+
+Nessun blocco nuovo risulta da questa rilettura documentale. Un comportamento presente nel codice e non eseguito qui non diventa, da solo, un P0.
+
+### P1
+
+Nessuna decisione di prodotto nuova risulta da questa rilettura. Non si apre un lavoro sulla hero o su D-22 solo perché l'esecuzione nel browser non è in questo file.
+
+### P2
+
+Allineare i documenti elencati nella sezione 19, quando si deciderà di aggiornarli. Non fanno parte di questa fotografia.
+
+### Fuori scope / proposte
+
+Nessuna proposta di modello immagini viene introdotta qui.
+
+## 19. Documenti che richiedono riallineamento
+
+Non sono stati modificati in questa attività.
+
+| File | Informazione superata o incompleta | Informazione attuale | Perché | Priorità |
+| --- | --- | --- | --- | --- |
+| `AI_IMAGE_MANAGEMENT_CONSOLIDATION_EXECUTION_ANALYSIS_2026-09-27.md` | Data 2026-09-27. Descrive il piano di lettura hero prima delle migration di ottobre su `admin_blocked`, validazione e hard delete | Sezioni 10 e 10 bis di questo file | Il piano non è lo stato del codice di ottobre | Alta, quando si riapre quel piano |
+| `AI_IMAGE_MANAGEMENT_MASTER_PLAN.md` | Decisioni D-CONS precedenti al flag `wikimedia_validated` e a CANCELLA FOTO | Sezioni 8, 10 bis e 12 di questo file | Un lettore può prendere il master plan come stato corrente | Alta |
+| `AI_IMAGE_MANAGEMENT_AUDIT.md`, `AI_IMAGE_MANAGEMENT_POST_MF5_GLOBAL_AUDIT.md`, `AI_IMAGE_MANAGEMENT_FINAL_CLOSURE_PLAN.md`, i file `AI_IMAGE_MANAGEMENT_MACROFASE_*` | Chiusure di macrofase anteriori a `admin_blocked`, alla validazione che alza la quarantena e a CANCELLA FOTO | Sezioni 4, 8, 9 e 12 di questo file | Restano storici. Non vanno letti come AS-IS | Media |
+| `AI_IMAGE_MANAGEMENT_CITY_DELETE_ORPHAN_VISIBILITY_PLAN.md` | Piano sulla cancellazione città, non sulla CANCELLA FOTO del 5 ottobre | Sezione 12: sono due operazioni diverse | Il nome «delete» si confonde con il cestino foto | Bassa |
+
+I documenti di piano restano storici. Questo aggiornamento non li riscrive e non inserisce note dentro di essi.

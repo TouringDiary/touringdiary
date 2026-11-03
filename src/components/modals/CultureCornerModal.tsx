@@ -170,6 +170,8 @@ interface Props {
   onClose: () => void;
   city: CityDetails;
   onAddToItinerary: (poi: PointOfInterest) => void;
+  /** False nell'anteprima admin, dove l'aggiunta all'itinerario non è collegata. */
+  itineraryActions?: boolean;
   initialPersonId?: string;
   user?: User | null;
   onOpenAuth?: () => void;
@@ -182,6 +184,7 @@ export const CultureCornerModal = ({
   onClose,
   city,
   onAddToItinerary,
+  itineraryActions = true,
   initialPersonId,
   user = null,
   onOpenAuth,
@@ -704,6 +707,7 @@ export const CultureCornerModal = ({
                   showToolbar={false}
                   isPlaceInItinerary={isPlaceInItinerary}
                   onAddToItinerary={onAddToItinerary}
+                  itineraryActions={itineraryActions}
                 />
               </div>
             ) : null}

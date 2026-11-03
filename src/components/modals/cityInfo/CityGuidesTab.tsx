@@ -5,7 +5,6 @@ import {
   Flag,
   Mail,
   MessageSquare,
-  PenTool,
   Phone,
   Plus,
   ShieldCheck,
@@ -15,12 +14,10 @@ import { FavoriteBookmarkButton } from '@/components/myspace/FavoriteBookmarkBut
 import { useItinerary } from '@/context/ItineraryContext';
 import { useMobileCompact } from '@/hooks/ui/useMobileCompact';
 import { useDynamicStyles } from '@/hooks/useDynamicStyles';
-import type { SaveUnifiedReviewResult } from '@/services/community/reviewService';
 import type { CityDetails, CityGuide, PointOfInterest, Review, User as UserType } from '@/types';
 import { getActiveGuideSponsors } from '../../../services/sponsorService';
 import { ImageWithFallback } from '../../common/ImageWithFallback';
 import { StarRating } from '../../common/StarRating';
-import { ReviewModal } from '../ReviewModal';
 
 interface Props {
   city: CityDetails;
@@ -30,7 +27,7 @@ interface Props {
   isMobile: boolean;
   setMobileView: (view: 'menu' | 'content') => void;
   mobileView?: 'menu' | 'content';
-  onSuggestEdit?: (name: string) => void;
+  onSuggestEdit?: (name: string, kind?: 'guide' | 'operator') => void;
 }
 
 /** Sponsor row may arrive as POI-shaped; editorial guides are CityGuide. */
@@ -88,24 +85,27 @@ export const CityGuidesTab = ({
 }: Props) => {
   const { itinerary } = useItinerary();
   const [selectedGuide, setSelectedGuide] = useState<GuideListItem | null>(null);
-  const [showReviewModal, setShowReviewModal] = useState(false);
   const [guidesList, setGuidesList] = useState<GuideListItem[]>([]);
+  const [sponsorLoadError, setSponsorLoadError] = useState<string | null>(null);
   // MD compact band: desktop auto-select when not compact (≡ innerWidth >= MD).
   const isMobileCompact = useMobileCompact();
+  const editorialGuides = city.details.guides;
 
   const filterSectionLabel10Style = useDynamicStyles('filter_section_title', true);
   const filterSectionLabelStyle = useDynamicStyles('filter_section_title');
 
   useEffect(() => {
-    let isMounted = true;
+    let cancelled = false;
+    setGuidesList([]);
+    setSelectedGuide(null);
+    setSponsorLoadError(null);
 
     const loadGuides = async () => {
-      const sponsors = await getActiveGuideSponsors(city.id);
-      const staticGuides = city.details.guides || [];
+      const staticGuides = editorialGuides ?? [];
+      try {
+        const sponsors = await getActiveGuideSponsors(city.id);
+        if (cancelled) return;
 
-      if (isMounted) {
-        // Sponsors first; skip static duplicates with the same id.
-        // Separate passes keep GuideListItem typing without casts.
         const seen = new Set<string>();
         const merged: GuideListItem[] = [];
         for (const sponsor of sponsors) {
@@ -119,15 +119,22 @@ export const CityGuidesTab = ({
           merged.push(guide);
         }
         setGuidesList(merged);
+      } catch (error) {
+        console.error('[CityGuidesTab] Sponsor guide non disponibili', error);
+        if (cancelled) return;
+        setSponsorLoadError(
+          'Le guide sponsor non sono disponibili. Restano visibili le guide della città.',
+        );
+        setGuidesList(staticGuides);
       }
     };
 
-    loadGuides();
+    void loadGuides();
 
     return () => {
-      isMounted = false;
+      cancelled = true;
     };
-  }, [city.id]);
+  }, [city.id, editorialGuides]);
 
   // Auto-select first guide ONLY on desktop (MD+)
   useEffect(() => {
@@ -137,25 +144,6 @@ export const CityGuidesTab = ({
   }, [guidesList, selectedGuide, isMobileCompact]);
 
   const isItemInItinerary = (id: string) => itinerary.items.some((i) => i.poi.id === id);
-
-  const handleWriteReview = () => {
-    if (!user || user.role === 'guest') {
-      if (onOpenAuth) onOpenAuth();
-      return;
-    }
-    setShowReviewModal(true);
-  };
-
-  const handleSubmitReview = async (
-    _rating: number,
-    _criteria: Record<string, number>,
-    _text: string,
-  ): Promise<SaveUnifiedReviewResult> => {
-    if (!user) {
-      throw new Error('Devi accedere per pubblicare una recensione.');
-    }
-    throw new Error('La pubblicazione delle recensioni per le guide non è ancora disponibile.');
-  };
 
   const renderGuideDetail = (guide: GuideListItem | null) => {
     if (!guide)
@@ -298,13 +286,9 @@ export const CityGuidesTab = ({
             <h3 className="text-2xl font-bold text-white flex items-center gap-3">
               <MessageSquare className="w-6 h-6 text-amber-500" /> Dicono di {guide.name}
             </h3>
-            <button
-              type="button"
-              onClick={handleWriteReview}
-              className="flex items-center gap-2 text-xs font-bold uppercase text-indigo-400 hover:text-white transition-colors bg-slate-900 px-6 py-3 rounded-xl border border-slate-800 hover:border-indigo-500 shadow-md"
-            >
-              <PenTool className="w-4 h-4" /> Scrivi Recensione
-            </button>
+            <p className="text-xs font-medium text-slate-400 max-w-xs text-right">
+              La pubblicazione delle recensioni per le guide non è ancora disponibile.
+            </p>
           </div>
           <div className="space-y-4">
             {reviews.length > 0 ? (
@@ -327,7 +311,7 @@ export const CityGuidesTab = ({
               ))
             ) : (
               <div className="text-center py-16 text-slate-500 italic bg-slate-900/30 rounded-3xl border border-slate-800 border-dashed">
-                Nessuna recensione ancora. Sii il primo!
+                Nessuna recensione pubblicata.
               </div>
             )}
           </div>
@@ -346,10 +330,10 @@ export const CityGuidesTab = ({
           {!isSponsored && onSuggestEdit && (
             <button
               type="button"
-              onClick={() => onSuggestEdit(guide.name)}
+              onClick={() => onSuggestEdit(guide.name, 'guide')}
               className="flex items-center gap-2 text-[10px] font-bold uppercase text-indigo-400 hover:text-white transition-colors border border-indigo-500/30 px-3 py-1.5 rounded-lg hover:bg-indigo-900/20"
             >
-              <Flag className="w-3 h-3" /> Sei tu? Rivendica Profilo
+              <Flag className="w-3 h-3" /> Sei tu? Diventa Sponsor
             </button>
           )}
         </div>
@@ -367,6 +351,11 @@ export const CityGuidesTab = ({
             Guide Disponibili
           </div>
           <div className="flex-1 overflow-y-auto custom-scrollbar p-3 space-y-2">
+            {sponsorLoadError ? (
+              <p role="alert" className="px-2 text-xs text-amber-300">
+                {sponsorLoadError}
+              </p>
+            ) : null}
             {guidesList.map((guide) => (
               <div
                 key={guide.id}
@@ -374,11 +363,12 @@ export const CityGuidesTab = ({
               >
                 <button
                   type="button"
+                  aria-pressed={selectedGuide?.id === guide.id}
                   onClick={() => {
                     setSelectedGuide(guide);
                     setMobileView('content');
                   }}
-                  className="flex-1 min-w-0 text-left flex items-center gap-4"
+                  className="flex-1 min-w-0 text-left flex items-center gap-4 min-h-11 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-300"
                 >
                   <div className="w-10 h-10 rounded-full overflow-hidden border border-white/10 shrink-0 bg-slate-900 flex items-center justify-center">
                     {isOfficialAiGuide(guide) ? (
@@ -429,25 +419,6 @@ export const CityGuidesTab = ({
       >
         <div className="flex-1 overflow-hidden relative">{renderGuideDetail(selectedGuide)}</div>
       </div>
-
-      {showReviewModal && selectedGuide && (
-        <ReviewModal
-          isOpen={true}
-          onClose={() => setShowReviewModal(false)}
-          poi={{
-            id: selectedGuide.id,
-            name: selectedGuide.name,
-            category: 'monument',
-            description: '',
-            imageUrl: '',
-            rating: selectedGuide.rating || 0,
-            votes: 0,
-            coords: { lat: 0, lng: 0 },
-            address: '',
-          }}
-          onSubmit={handleSubmitReview}
-        />
-      )}
     </>
   );
 };

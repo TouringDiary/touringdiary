@@ -10,10 +10,17 @@ interface UseShopNavigationProps {
   cityId: string;
   /** Multi-city (Around Me). When set, shops/sponsors load via batch by these ids. */
   cityIds?: string[];
+  /** Centro e raggio Around Me. Senza questi valori i pin restano sulle coordinate del POI. */
+  territory?: { center: { lat: number; lng: number }; radiusKm: number } | null;
   initialShopVat?: string | null;
 }
 
-export const useShopNavigation = ({ cityId, cityIds, initialShopVat }: UseShopNavigationProps) => {
+export const useShopNavigation = ({
+  cityId,
+  cityIds,
+  territory = null,
+  initialShopVat,
+}: UseShopNavigationProps) => {
   // --- DATA STATE ---
   const [shopsList, setShopsList] = useState<ShopPartner[]>([]);
   const [citySponsors, setCitySponsors] = useState<PointOfInterest[]>([]);
@@ -35,6 +42,9 @@ export const useShopNavigation = ({ cityId, cityIds, initialShopVat }: UseShopNa
     () => (territoryKey ? territoryKey.split(',') : null),
     [territoryKey],
   );
+  const centerLat = territory?.center.lat;
+  const centerLng = territory?.center.lng;
+  const radiusKm = territory?.radiusKm;
 
   // 1. DATA LOADING
   useEffect(() => {
@@ -46,7 +56,12 @@ export const useShopNavigation = ({ cityId, cityIds, initialShopVat }: UseShopNa
             ? getShopsByCityIds(territoryIds, selectedCategory || undefined)
             : getShopsByFilter(cityId, selectedCategory || undefined),
           territoryIds
-            ? fetchSponsorsByCityIdsAsync(territoryIds)
+            ? fetchSponsorsByCityIdsAsync(
+                territoryIds,
+                centerLat !== undefined && centerLng !== undefined && radiusKm !== undefined
+                  ? { center: { lat: centerLat, lng: centerLng }, radiusKm }
+                  : null,
+              )
             : fetchSponsorsByCityAsync(cityId),
         ]);
         setShopsList(shops);
@@ -58,7 +73,7 @@ export const useShopNavigation = ({ cityId, cityIds, initialShopVat }: UseShopNa
       }
     };
     load();
-  }, [cityId, selectedCategory, territoryIds]);
+  }, [centerLat, centerLng, cityId, radiusKm, selectedCategory, territoryIds]);
 
   // 2. DEEP LINKING (VAT NUMBER)
   useEffect(() => {

@@ -15,6 +15,8 @@ interface CulturePersonDetailPanelProps {
   onBack?: () => void;
   isPlaceInItinerary: (placeId: string) => boolean;
   onAddToItinerary: (poi: PointOfInterest) => void;
+  /** L'anteprima admin non aggiunge luoghi all'itinerario. */
+  itineraryActions?: boolean;
 }
 
 type RelatedPlace = NonNullable<FamousPerson['relatedPlaces']>[number];
@@ -26,6 +28,7 @@ export const CulturePersonDetailPanel = ({
   onBack,
   isPlaceInItinerary,
   onAddToItinerary,
+  itineraryActions = true,
 }: CulturePersonDetailPanelProps) => {
   const detailTitleId = useId();
 
@@ -79,7 +82,10 @@ export const CulturePersonDetailPanel = ({
 
           {showAiDisclosure ? (
             <div className="absolute top-4 left-4 right-4 md:left-6 md:right-auto md:max-w-sm z-10">
-              <AiGeneratedImageDisclosure compact className="bg-black/60 rounded-lg p-2 backdrop-blur-sm" />
+              <AiGeneratedImageDisclosure
+                compact
+                className="bg-black/60 rounded-lg p-2 backdrop-blur-sm"
+              />
             </div>
           ) : null}
           <div className="absolute bottom-0 left-0 right-0 p-6 md:p-12">
@@ -199,23 +205,25 @@ export const CulturePersonDetailPanel = ({
                             ) : null}
                           </div>
 
-                          <button
-                            type="button"
-                            onClick={(e) => handleAddPlace(e, place)}
-                            disabled={isAdded}
-                            className={`flex items-center gap-2 px-6 py-3 min-h-[44px] rounded-xl font-bold uppercase text-xs tracking-widest shadow-lg transition-all active:scale-95 w-full md:w-auto justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${
-                              isAdded
-                                ? 'bg-emerald-600 text-white cursor-default'
-                                : 'bg-indigo-600 hover:bg-indigo-500 text-white'
-                            }`}
-                          >
-                            {isAdded ? (
-                              <CheckCircle className="w-4 h-4" aria-hidden />
-                            ) : (
-                              <Plus className="w-4 h-4" aria-hidden />
-                            )}
-                            {isAdded ? 'AGGIUNTO' : 'AGGIUNGI'}
-                          </button>
+                          {itineraryActions ? (
+                            <button
+                              type="button"
+                              onClick={(e) => handleAddPlace(e, place)}
+                              disabled={isAdded}
+                              className={`flex items-center gap-2 px-6 py-3 min-h-[44px] rounded-xl font-bold uppercase text-xs tracking-widest shadow-lg transition-all active:scale-95 w-full md:w-auto justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${
+                                isAdded
+                                  ? 'bg-emerald-600 text-white cursor-default'
+                                  : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                              }`}
+                            >
+                              {isAdded ? (
+                                <CheckCircle className="w-4 h-4" aria-hidden />
+                              ) : (
+                                <Plus className="w-4 h-4" aria-hidden />
+                              )}
+                              {isAdded ? 'AGGIUNTO' : 'AGGIUNGI'}
+                            </button>
+                          ) : null}
                         </div>
                       </div>
                     );

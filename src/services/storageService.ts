@@ -51,6 +51,11 @@ export const getStorageItem = <T>(key: string, defaultValue: T): T => {
         return item.data;
       }
 
+      if (typeof item.timestamp !== 'number' || !Number.isFinite(item.timestamp)) {
+        removeStorageItem(key);
+        return defaultValue;
+      }
+
       const now = Date.now();
       if (now - item.timestamp > CACHE_TTL) {
         // Cache scaduta
@@ -59,7 +64,7 @@ export const getStorageItem = <T>(key: string, defaultValue: T): T => {
       }
 
       return item.data;
-    } catch (e) {
+    } catch {
       // Errore di parsing, il dato non è JSON valido, trattalo come scaduto
       removeStorageItem(key);
       return defaultValue;
@@ -77,7 +82,7 @@ export const getStorageItem = <T>(key: string, defaultValue: T): T => {
       const itemStr = window.localStorage.getItem(key);
       return parseAndValidate(itemStr);
     }
-  } catch (e) {
+  } catch {
     // Accesso negato, fallback alla memoria volatile
   }
 
@@ -85,18 +90,14 @@ export const getStorageItem = <T>(key: string, defaultValue: T): T => {
 };
 
 export const setStorageItem = <T>(key: string, value: T): boolean => {
-  let itemToStore;
-
   // La chiave `DISMISSED_ALERTS` viene salvata senza TTL
-  if (key === DB_KEYS.DISMISSED_ALERTS) {
-    itemToStore = value;
-  } else {
-    const cacheEntry: CacheItem<T> = {
-      data: value,
-      timestamp: Date.now(),
-    };
-    itemToStore = cacheEntry;
-  }
+  const itemToStore: T | CacheItem<T> =
+    key === DB_KEYS.DISMISSED_ALERTS
+      ? value
+      : {
+          data: value,
+          timestamp: Date.now(),
+        };
 
   const stringValue = JSON.stringify(itemToStore);
 
@@ -107,21 +108,23 @@ export const setStorageItem = <T>(key: string, value: T): boolean => {
       window.localStorage.setItem(key, stringValue);
       return true;
     }
-  } catch (e) {
+  } catch {
     return false;
   }
   return true;
 };
 
-export const removeStorageItem = (key: string): void => {
-  delete memoryStore[key];
+/** `true` solo se la rimozione è confermata. Un errore del browser non viene assorbito. */
+export const removeStorageItem = (key: string): boolean => {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.removeItem(key);
     }
-  } catch (e) {
-    /* Ignore */
+  } catch {
+    return false;
   }
+  delete memoryStore[key];
+  return true;
 };
 
 // --- SESSION STORAGE HELPERS (Tab Session) ---
@@ -134,8 +137,8 @@ export const getSessionItem = (key: string): string | null => {
     if (typeof window !== 'undefined' && window.sessionStorage) {
       return window.sessionStorage.getItem(key);
     }
-  } catch (e) {
-    /* Ignore */
+  } catch {
+    // Accesso negato: resta il valore assente
   }
   return null;
 };
@@ -146,33 +149,32 @@ export const setSessionItem = (key: string, value: string): void => {
     if (typeof window !== 'undefined' && window.sessionStorage) {
       window.sessionStorage.setItem(key, value);
     }
-  } catch (e) {
-    /* Ignore */
+  } catch {
+    // Accesso negato: resta la copia in memoria di sessione
   }
 };
 
-export const removeSessionItem = (key: string): void => {
-  delete sessionMemoryStore[key];
+export const removeSessionItem = (key: string): boolean => {
   try {
     if (typeof window !== 'undefined' && window.sessionStorage) {
       window.sessionStorage.removeItem(key);
     }
-  } catch (e) {
-    /* Ignore */
+  } catch {
+    return false;
   }
+  delete sessionMemoryStore[key];
+  return true;
 };
 
-export const clearStorage = (key?: string) => {
+export const clearStorage = (key?: string): boolean => {
+  if (key) return removeStorageItem(key);
   try {
-    if (key) {
-      removeStorageItem(key);
-    } else {
-      for (const k in memoryStore) delete memoryStore[k];
-      if (typeof window !== 'undefined' && window.localStorage) {
-        window.localStorage.clear();
-      }
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.clear();
     }
-  } catch (e) {
-    /* Ignore */
+  } catch {
+    return false;
   }
+  for (const storageKey of Object.keys(memoryStore)) delete memoryStore[storageKey];
+  return true;
 };

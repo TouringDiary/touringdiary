@@ -2,9 +2,10 @@
 
 > **Ultimo aggiornamento:** 2026-09-16 (AI default SI/NO, D82, priorità Admin resolver)
 
-> ## ⚠️ REGOLA OBBLIGATORIA — LETTURA CONGIUNTA
+> **Ruolo:** perimetro tecnico della Macrofase 3, aggiornato al 2026-09-16. Non è un registro del delta e non introduce decisioni.  
+> **Decisioni:** `AI_IMAGE_MANAGEMENT_MASTER_PLAN.md`. **Delta:** `AI_IMAGE_MANAGEMENT_REQUIREMENTS_RECONCILIATION.md`.
 >
-> Consultare **insieme**: Master Plan + Audit + **questo file**. Workflow: design → approvazione → SVILUPPO → TEST → E2E. **Solo dopo TEST MF2.**
+> **Storico, non vigente:** la lettura congiunta e il workflow design → approvazione → sviluppo erano l’istruzione di quella data. Non sono lo stato operativo corrente.
 
 ---
 

@@ -28,6 +28,8 @@ export interface PartnerLog {
 export interface Sponsor {
   id: string;
   cityId: string;
+  /** Regione del Gold. Null per i piani che non sono REGIONAL_ACTIVITY. */
+  regionId?: string | null;
   contactName: string;
   companyName: string;
   vatNumber: string;
@@ -72,6 +74,8 @@ export interface Sponsor {
  * Usato per il rendering UI senza ulteriori fetch.
  */
 export interface ResolvedSponsor extends Sponsor {
+  /** Città del POI collegato, usata solo per le immagini quando cityId è vuoto. */
+  poiCityId?: string;
   resolvedData?: {
     name: string;
     description: string;

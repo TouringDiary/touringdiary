@@ -1,200 +1,77 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import {
+  buildAffiliateLink,
+  buildProductAffiliateLink,
+  mapDbPartnerIntegration,
+} from '../domain/partners/partnerAffiliate';
+import { redactPartnerSecrets } from '../domain/partners/partnerCredentials';
 import type { PartnerCapability, PartnerIntegration, PartnerIntegrations } from '../types';
-import type { Database, Json } from '../types/database';
+import type { Database } from '../types/database';
 
-/** Shape grezza partner da JSON settings (campi opzionali, non dominio). */
-type RawPartnerIntegration = {
-  label?: string;
-  enabled?: boolean;
-  capabilities?: unknown;
-  group?: string;
-  priority?: number;
-  is_primary?: boolean;
-  display_options?: {
-    logo_url?: string;
-    theme_color?: string;
-  };
-  ai_hints?: {
-    prompt_trigger?: string | string[];
-    preferred_for_capability?: unknown;
-  };
-  tracking?: PartnerIntegration['tracking'];
-  affiliate?: PartnerIntegration['affiliate'];
-  api_config?: PartnerIntegration['api_config'];
-};
+export {
+  amazonProductUrl,
+  buildAffiliateLink,
+  buildProductAffiliateLink,
+  mapDbPartnerIntegration,
+} from '../domain/partners/partnerAffiliate';
 
-const asRawPartner = (raw: unknown): RawPartnerIntegration =>
-  typeof raw === 'object' && raw !== null ? (raw as RawPartnerIntegration) : {};
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
-const asSettingsObject = (value: Json | null): Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
+function stringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === 'string');
+}
 
-/**
- * Helper esterno per la costruzione dei link di affiliazione universali.
- */
-export const buildAffiliateLink = (
-  partner: PartnerIntegration,
-  params: {
-    query?: string;
-    checkin?: string;
-    checkout?: string;
-  },
-): string => {
-  if (!partner.affiliate?.base_url || !partner.affiliate.tracking_id) {
-    return '';
+function asSettingsObject(value: unknown): Record<string, unknown> {
+  return isRecord(value) ? value : {};
+}
+
+function categoryPriority(value: unknown): Record<string, string[]> | undefined {
+  if (!isRecord(value)) return undefined;
+  const next: Record<string, string[]> = {};
+  for (const [key, item] of Object.entries(value)) {
+    const labels = stringList(item);
+    if (labels.length > 0) next[key] = labels;
   }
+  return next;
+}
 
-  const url = new URL(partner.affiliate.base_url);
-
-  // Parametri di tracciamento universali (da config Supabase)
-  const trackingParam = partner.affiliate.param_name || 'tag';
-  url.searchParams.set(trackingParam, partner.affiliate.tracking_id);
-
-  // Parametro di ricerca (da config Supabase)
-  if (params.query && partner.affiliate.search_query_param) {
-    url.searchParams.set(partner.affiliate.search_query_param, params.query);
+function normalizePartnerPayload(body: unknown): PartnerIntegrations {
+  const redacted = redactPartnerSecrets(body);
+  const record = asSettingsObject(redacted);
+  const source = isRecord(record.partners) ? record.partners : record;
+  const partners: Record<string, PartnerIntegration> = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (key === 'category_partner_priority' || key === 'partners') continue;
+    if (!isRecord(value)) continue;
+    partners[key] = mapDbPartnerIntegration(key, value);
   }
-
-  // Supporto legacy per Booking (ancora parzialmente hardcoded per parametri date)
-  if (partner.id === 'booking') {
-    if (params.checkin) url.searchParams.set('checkin', params.checkin);
-    if (params.checkout) url.searchParams.set('checkout', params.checkout);
-  }
-
-  return url.toString();
-};
-
-/**
- * Helper esterno per la costruzione dei link diretti ai prodotti (Deep Linking).
- */
-export const buildProductAffiliateLink = (
-  partner: PartnerIntegration,
-  productId: string,
-): string => {
-  if (!partner || !partner.affiliate?.base_url || !partner.affiliate?.tracking_id || !productId) {
-    return '';
-  }
-
-  // Amazon Direct ASIN
-  if (partner.id === 'amazon') {
-    let baseUrl = partner.affiliate.base_url;
-    if (baseUrl.includes('/s')) {
-      baseUrl = baseUrl.replace('/s', '');
-    }
-    if (baseUrl.endsWith('/')) {
-      baseUrl = baseUrl.slice(0, -1);
-    }
-    return `${baseUrl}/dp/${productId}?${partner.affiliate.param_name}=${partner.affiliate.tracking_id}`;
-  }
-
-  // Fallback generico per altri provider
-  try {
-    const url = new URL(partner.affiliate.base_url);
-    url.searchParams.set(partner.affiliate.param_name, partner.affiliate.tracking_id);
-
-    if (partner.id === 'decathlon' || partner.id === 'booking_gear') {
-      url.searchParams.set('product_id', productId);
-    }
-
-    return url.toString();
-  } catch (e) {
-    return '';
-  }
-};
-
-/**
- * Mappa e normalizza un oggetto grezzo dal DB nel modello PartnerIntegration.
- * Esportata per test e riuso.
- */
-export const mapDbPartnerIntegration = (id: string, raw: unknown): PartnerIntegration => {
-  const partner = asRawPartner(raw);
   return {
-    id,
-    label: partner.label || id,
-    enabled: !!partner.enabled,
-    capabilities: Array.isArray(partner.capabilities)
-      ? (partner.capabilities as PartnerCapability[])
-      : [],
-    group: partner.group,
-    priority: typeof partner.priority === 'number' ? partner.priority : 0,
-    is_primary: !!partner.is_primary,
-    display_options: {
-      logo_url: partner.display_options?.logo_url,
-      theme_color: partner.display_options?.theme_color,
-    },
-    ai_hints: {
-      prompt_trigger: Array.isArray(partner.ai_hints?.prompt_trigger)
-        ? partner.ai_hints.prompt_trigger
-        : partner.ai_hints?.prompt_trigger
-          ? [partner.ai_hints.prompt_trigger]
-          : [],
-      preferred_for_capability: Array.isArray(partner.ai_hints?.preferred_for_capability)
-        ? (partner.ai_hints.preferred_for_capability as string[])
-        : [],
-    },
-    tracking: partner.tracking,
-    affiliate: partner.affiliate,
-    api_config: partner.api_config,
+    partners,
+    category_partner_priority: categoryPriority(record.category_partner_priority),
   };
-};
+}
 
 /**
  * Servizio per la gestione delle integrazioni con i partner.
  * Fornisce metodi per recuperare, manipolare e utilizzare le configurazioni
  * dei partner (es. Booking, GetYourGuide).
  */
-export const partnerIntegrationService = (supabase: SupabaseClient<Database>) => ({
+export const partnerIntegrationService = (_supabase: SupabaseClient<Database>) => ({
   /**
-   * Recupera le configurazioni di integrazione dei partner.
-   *
-   * @returns Un oggetto `PartnerIntegrations` con le configurazioni.
+   * Recupera le configurazioni pubbliche dei partner dall'API.
+   * Non legge `partner_integrations` da PostgREST: la riga intera arriverebbe al browser.
    */
   getPartnerIntegrations: async (): Promise<PartnerIntegrations> => {
-    try {
-      const response = await fetch(`${import.meta.env.VITE_API_URL}/api/partner-integrations`);
-      if (!response.ok) {
-        throw new Error(`API error: ${response.status}`);
-      }
-      const data = await response.json();
-      return data;
-    } catch (error) {
-      console.error('Error fetching partner integrations via API:', error);
-
-      const { data, error: sbError } = await supabase
-        .from('global_settings')
-        .select('value')
-        .eq('key', 'partner_integrations')
-        .single();
-
-      if (sbError || !data) {
-        return { partners: {} };
-      }
-
-      const rawValue = asSettingsObject(data.value);
-      const result: PartnerIntegrations = { partners: {} };
-
-      // Estrazione priorità categorie se presente
-      const categoryPriority = rawValue.category_partner_priority;
-      if (
-        categoryPriority &&
-        typeof categoryPriority === 'object' &&
-        !Array.isArray(categoryPriority)
-      ) {
-        result.category_partner_priority = categoryPriority as Record<string, string[]>;
-      }
-
-      // Normalizzazione partner
-      Object.entries(rawValue).forEach(([key, val]) => {
-        if (key === 'category_partner_priority') return;
-        if (typeof val === 'object' && val !== null) {
-          result.partners[key] = mapDbPartnerIntegration(key, val);
-        }
-      });
-
-      return result;
+    const response = await fetch(`${import.meta.env.VITE_API_URL}/api/partner-integrations`);
+    if (!response.ok) {
+      console.error('[partnerIntegration] API non disponibile:', response.status);
+      return { partners: {} };
     }
+    const body: unknown = await response.json();
+    return normalizePartnerPayload(body);
   },
 
   buildAffiliateLink,
@@ -231,7 +108,9 @@ export const getPartnerByAiIntent = (
     if (!trigger) return false;
 
     const triggers = Array.isArray(trigger) ? trigger : [trigger];
-    return triggers.some((keyword) => lowerCasePrompt.includes(keyword.toLowerCase()));
+    return triggers.some(
+      (keyword) => typeof keyword === 'string' && lowerCasePrompt.includes(keyword.toLowerCase()),
+    );
   });
 };
 
@@ -270,7 +149,7 @@ export const resolveBestPartner = (
     if (priorityList && Array.isArray(priorityList)) {
       for (const partnerId of priorityList) {
         const p = getPartnerById(integrations, partnerId);
-        if (p && p.enabled) return p;
+        if (p?.enabled) return p;
       }
     }
   }

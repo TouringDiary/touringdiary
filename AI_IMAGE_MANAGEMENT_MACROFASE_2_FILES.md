@@ -2,9 +2,10 @@
 
 > **Ultimo aggiornamento:** 2026-09-16 (D88; moderazione upload Community fuori scope — §32.7)
 
-> ## ⚠️ REGOLA OBBLIGATORIA — LETTURA CONGIUNTA
+> **Ruolo:** perimetro tecnico della Macrofase 2, aggiornato al 2026-09-16. Non è un registro del delta e non introduce decisioni.  
+> **Decisioni:** `AI_IMAGE_MANAGEMENT_MASTER_PLAN.md`. **Delta:** `AI_IMAGE_MANAGEMENT_REQUIREMENTS_RECONCILIATION.md`.
 >
-> Consultare **insieme**: Master Plan + Audit + **questo file**. MF2 **solo dopo** TEST MF1.
+> **Storico, non vigente:** la lettura congiunta Master Plan + Audit + questo file, e il vincolo «MF2 solo dopo TEST MF1», erano l’istruzione di quella data. Non sono lo stato operativo corrente.
 
 ---
 

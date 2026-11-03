@@ -1,9 +1,13 @@
 # Image Management — Analisi approfondita consolidamento / legacy decommissioning
 
-> **Source of Truth documentale (BIBBIA operativa):** **`AI_IMAGE_MANAGEMENT_CONSOLIDATION_DEEP_ANALYSIS_2026-09-27_v5.md`** (questo file) + `AI_IMAGE_MANAGEMENT_CONSOLIDATION_EXECUTION_ANALYSIS_2026-09-27.md` **§37–§44** + `AI_IMAGE_MANAGEMENT_MASTER_PLAN.md` Appendici I–O.  
+> **2026-10-11 — evidenze di repository al 2026-09-28.** La riga «implementazione non avviata» vale per quella data. Registro successivo: `AI_IMAGE_MANAGEMENT_REQUIREMENTS_RECONCILIATION.md`.
+
+> **Ruolo:** evidenze di repository al 2026-09-28. Non è il registro del delta.  
+> **Decisioni:** `AI_IMAGE_MANAGEMENT_MASTER_PLAN.md`. **Delta:** `AI_IMAGE_MANAGEMENT_REQUIREMENTS_RECONCILIATION.md`.  
+> **Storico, non vigente:** la riga che chiamava questo file bibbia operativa, insieme all’analisi di esecuzione §37–§44 e alle Appendici I–O, vale come indice di quella data. «Implementazione non avviata» è lo stato del 2026-09-28.  
 > **Tipo:** analisi tecnica read-only (solo repository; nessuna modifica codice/DB/backfill in questa sessione).  
 > **Data ultimo aggiornamento:** 2026-09-28 (§44 — D-CONS-36 `submit_community_poi` verifica Supabase chiusa)  
-> **Fase decisionale:** **CHIUSA** D-CONS-01…36. **Fase tecnica:** §41–§43 pronti; implementazione WM + decom legacy **non** avviata.  
+> **Fase decisionale al 2026-09-28:** **CHIUSA** D-CONS-01…36. **Fase tecnica di quella data:** §41–§43 pronti; implementazione WM + decom legacy **non** avviata. Non è lo stato operativo successivo.  
 > **Continuità documentale:** segue `AI_IMAGE_MANAGEMENT_POST_MF5_GLOBAL_AUDIT.md`, `AI_IMAGE_MANAGEMENT_MASTER_PLAN.md`, `AI_IMAGE_MANAGEMENT_FINAL_CLOSURE_PLAN.md`.  
 > **Legenda stati:** 🔴 BLOCKER · 🟡 QUALITY / ARCHITECTURAL DELTA · 🟢 VERIFIED OK · ⚪ OUT OF CURRENT SCOPE · ❓ NOT VERIFIED  
 > **Origine finding:** **[CHECKLIST]** = punto del prompt di partenza · **[DISCOVERY]** = emerso in questa analisi · **[CORRECTION]** = checklist/audit precedente da rettificare

@@ -1,10 +1,12 @@
+import { formatCivilDate } from '../../utils/civilDate';
+
 /**
 
 * Helper per ottenere la data odierna
 * in formato YYYY-MM-DD compatibile con Supabase/Postgres.
   */
 export const getTodayDateString = (): string => {
-  return new Date().toISOString().split('T')[0];
+  return formatCivilDate(new Date());
 };
 
 /**
@@ -36,6 +38,11 @@ export interface SponsorSubmitFormData {
   cityId: string;
 
   description: string;
+  publicName?: string;
+  website?: string;
+  publicPhone?: string;
+  poiId?: string;
+  poiSubCategory?: string;
 
   imageUrl?: string;
 

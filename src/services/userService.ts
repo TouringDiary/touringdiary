@@ -55,11 +55,11 @@ const isUserRole = (role: unknown): role is UserRole =>
 const isUserStatus = (status: unknown): status is UserStatus =>
   typeof status === 'string' && USER_STATUSES.includes(status as UserStatus);
 
+import { REFERRAL_PROGRAM_DISABLED_MESSAGE } from '@/domain/referral/referralProgram';
 import type { DbProfile } from '../types/domain/index';
 import {
   checkUsernameAvailability,
   resolveProfileSlug,
-  resolveReferralCodeToUserId,
   USERNAME_TAKEN_MESSAGE,
   updateProfileAvatarUrl,
   uploadProfileAvatar,
@@ -95,50 +95,75 @@ export const mapProfileToUser = (p: DbProfile): User => {
 
 // --- CORE DB SYNC ---
 
+const PUBLIC_PROFILE_COLUMNS = 'id, name, avatar_url, xp';
+
+type PublicProfileRow = {
+  id: string;
+  name: string | null;
+  avatar_url: string | null;
+  xp: number | null;
+};
+
+function isPublicProfileRow(value: unknown): value is PublicProfileRow {
+  if (typeof value !== 'object' || value === null) return false;
+  const row = value as Record<string, unknown>;
+  return typeof row.id === 'string';
+}
+
+function mapPublicProfile(row: PublicProfileRow): User {
+  return {
+    id: row.id,
+    name: row.name || '',
+    email: '',
+    role: 'user',
+    // Il payload non contiene status: la query ha già tenuto solo gli active.
+    status: 'active',
+    isTestAccount: false,
+    nation: '',
+    city: '',
+    registrationDate: '',
+    lastAccess: '',
+    avatar: row.avatar_url || undefined,
+    xp: row.xp || 0,
+    unlockedRewards: [],
+  };
+}
+
+/** Classifica pubblica: non scrive la cache amministrativa e non riceve dati riservati. */
 export const refreshUsersCache = async (): Promise<User[]> => {
   try {
-    let data: DbProfile[] | null = null;
-
-    // 1. TENTA IL CARICAMENTO TRAMITE API PROXY (Local Server)
+    let rows: PublicProfileRow[] | null = null;
     try {
       const apiResponse = await fetch(`${import.meta.env.VITE_API_URL}/api/bootstrap/profiles`);
       if (apiResponse.ok) {
         const apiData = (await apiResponse.json()) as unknown;
-
-        // Narrowing minimale per validare la risposta API
         if (
           apiData &&
           typeof apiData === 'object' &&
           'success' in apiData &&
           'data' in apiData &&
-          (apiData as { success: boolean }).success
+          (apiData as { success: boolean }).success &&
+          Array.isArray((apiData as { data: unknown }).data)
         ) {
-          const payload = apiData as {
-            success: boolean;
-            data: DbProfile[];
-          };
-
-          if (Array.isArray(payload.data)) {
-            data = payload.data;
-          }
+          rows = (apiData as { data: unknown[] }).data.filter(isPublicProfileRow);
         }
       }
     } catch (apiError) {
       console.warn('[UserService] Local API failed, falling back to Supabase.', apiError);
     }
 
-    // 2. FALLBACK A SUPABASE (Original Logic)
-    if (!data) {
-      const { data: supaData, error } = await supabase.from('profiles').select('*');
-
+    if (!rows) {
+      const { data: supaData, error } = await supabase
+        .from('profiles')
+        .select(PUBLIC_PROFILE_COLUMNS)
+        // Stessi criteri di GET /api/bootstrap/profiles.
+        .eq('status', 'active')
+        .not('is_test_account', 'is', true);
       if (error) throw error;
-      data = supaData;
+      rows = (supaData ?? []).filter(isPublicProfileRow);
     }
 
-    const mappedUsers: User[] = (data || []).map((p) => mapProfileToUser(p));
-
-    usersCache = mappedUsers;
-    return usersCache;
+    return rows.map(mapPublicProfile);
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
     if (msg === 'TypeError: Failed to fetch' || msg.includes('fetch')) {
@@ -148,6 +173,118 @@ export const refreshUsersCache = async (): Promise<User[]> => {
     }
     return [];
   }
+};
+
+type AdminProfileRow = {
+  id: string;
+  name: string | null;
+  email: string | null;
+  role: string | null;
+  status: string | null;
+  is_test_account: boolean | null;
+  nation: string | null;
+  city: string | null;
+  vat_number: string | null;
+  company_name: string | null;
+  avatar_url: string | null;
+  xp: number | null;
+  unlocked_rewards: string[] | null;
+  created_at: string | null;
+  last_access: string | null;
+  referral_code: string | null;
+  referred_by: string | null;
+  slug: string | null;
+};
+
+function mapDirectoryProfile(row: AdminProfileRow): User {
+  return mapProfileToUser(row as DbProfile);
+}
+
+export const fetchAdminProfiles = async (): Promise<User[]> => {
+  const { getOptionalAccessToken } = await import('@/services/auth/authIdentity');
+  const token = await getOptionalAccessToken();
+  const response = await fetch(`${import.meta.env.VITE_API_URL}/api/admin/profiles`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!response.ok) return [];
+  const body = (await response.json()) as { success?: boolean; data?: AdminProfileRow[] };
+  if (!body.success || !Array.isArray(body.data)) return [];
+  return body.data.map(mapDirectoryProfile);
+};
+
+type TestAccountRow = {
+  id: string;
+  name: string | null;
+  avatar_url: string | null;
+  role: string | null;
+  email: string | null;
+};
+
+export const fetchTestAccounts = async (): Promise<User[]> => {
+  const response = await fetch(`${import.meta.env.VITE_API_URL}/api/bootstrap/test-accounts`);
+  if (!response.ok) return [];
+  const body = (await response.json()) as { success?: boolean; data?: TestAccountRow[] };
+  if (!body.success || !Array.isArray(body.data)) return [];
+  return body.data.map((row) => ({
+    id: row.id,
+    name: row.name || '',
+    email: row.email || '',
+    role: isUserRole(row.role) ? row.role : 'user',
+    status: 'active',
+    isTestAccount: true,
+    nation: '',
+    city: '',
+    registrationDate: '',
+    lastAccess: '',
+    avatar: row.avatar_url || undefined,
+    xp: 0,
+    unlockedRewards: [],
+  }));
+};
+
+type ReferralProfileRow = {
+  id: string;
+  name: string | null;
+  avatar_url: string | null;
+  created_at: string | null;
+};
+
+function mapReferralProfile(row: ReferralProfileRow): User {
+  return {
+    id: row.id,
+    name: row.name || '',
+    email: '',
+    role: 'user',
+    status: 'active',
+    isTestAccount: false,
+    nation: '',
+    city: '',
+    registrationDate: row.created_at || '',
+    lastAccess: '',
+    avatar: row.avatar_url || undefined,
+    xp: 0,
+    unlockedRewards: [],
+  };
+}
+
+export const fetchMyReferrals = async (): Promise<{ referrals: User[]; referrer: User | null }> => {
+  const { getOptionalAccessToken } = await import('@/services/auth/authIdentity');
+  const token = await getOptionalAccessToken();
+  if (!token) return { referrals: [], referrer: null };
+  const response = await fetch(`${import.meta.env.VITE_API_URL}/api/user/referrals`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!response.ok) return { referrals: [], referrer: null };
+  const body = (await response.json()) as {
+    success?: boolean;
+    referrals?: ReferralProfileRow[];
+    referrer?: ReferralProfileRow | null;
+  };
+  if (!body.success) return { referrals: [], referrer: null };
+  return {
+    referrals: (body.referrals ?? []).map(mapReferralProfile),
+    referrer: body.referrer ? mapReferralProfile(body.referrer) : null,
+  };
 };
 
 export const getAllUsers = (): User[] => {
@@ -232,8 +369,6 @@ export const devLogin = async (
               error: `Sessione ricevuta ma non valida: ${sessionError.message}`,
             };
           }
-
-          await refreshUsersCache();
 
           return {
             success: true,
@@ -325,17 +460,15 @@ export const authenticateUser = async (
   email: string,
   password: string,
 ): Promise<{ success: boolean; user?: User; error?: string }> => {
-  await refreshUsersCache();
-
   const emailClean = email.trim().toLowerCase();
-  const user = usersCache.find((u) => u.email.toLowerCase() === emailClean);
+  const { error } = await supabase.auth.signInWithPassword({ email: emailClean, password });
+  if (error) return { success: false, error: 'Credenziali non valide.' };
 
+  const user = await getCurrentUserProfile();
   if (!user) return { success: false, error: 'Utente non trovato nel database.' };
-  if (user.status !== 'active') return { success: false, error: 'Account sospeso.' };
-
-  if (password !== '123456') {
-    const { error } = await supabase.auth.signInWithPassword({ email: emailClean, password });
-    if (error) return { success: false, error: 'Password errata.' };
+  if (user.status !== 'active') {
+    await supabase.auth.signOut();
+    return { success: false, error: 'Account sospeso.' };
   }
 
   await supabase
@@ -360,16 +493,55 @@ export interface RegisterUserInput {
   avatarFile?: File | null;
 }
 
+export async function redeemReferralCode(
+  code: string,
+): Promise<{ success: boolean; message: string; inviterId?: string }> {
+  const trimmed = code.trim();
+  if (!trimmed) {
+    return { success: false, message: 'Inserisci un codice invito.' };
+  }
+
+  const { data, error } = await supabase.rpc('redeem_referral_code', { code_input: trimmed });
+  if (error) {
+    if (error.message.includes(REFERRAL_PROGRAM_DISABLED_MESSAGE)) {
+      return { success: false, message: REFERRAL_PROGRAM_DISABLED_MESSAGE };
+    }
+    console.error('[redeemReferralCode]', error.message);
+    return { success: false, message: 'Non è stato possibile riscattare il codice. Riprova.' };
+  }
+
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return { success: false, message: 'Risposta non valida dal riscatto.' };
+  }
+
+  const row = data as { success?: boolean; message?: string; inviter_id?: string };
+  return {
+    success: row.success === true,
+    message: typeof row.message === 'string' ? row.message : 'Operazione completata.',
+    ...(typeof row.inviter_id === 'string' ? { inviterId: row.inviter_id } : {}),
+  };
+}
+
 export const registerUser = async (
   userData: RegisterUserInput,
-): Promise<{ user: User | null; success?: boolean; error: string | null }> => {
+): Promise<{
+  user: User | null;
+  success?: boolean;
+  error: string | null;
+  referralNotice?: string | null;
+}> => {
   // Se abbiamo un ruolo specifico e siamo in modalità Admin (determinata dal contesto di chiamata)
   // usiamo l'endpoint server-side per saltare la conferma email.
   if (userData.role) {
     try {
+      const { getOptionalAccessToken } = await import('@/services/auth/authIdentity');
+      const token = await getOptionalAccessToken();
       const response = await fetch(`${import.meta.env.VITE_API_URL}/api/admin/create-user`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify(userData),
       });
       const data = (await response.json()) as unknown;
@@ -387,6 +559,7 @@ export const registerUser = async (
       }
       return { success: false, user: null, error: 'Invalid response from Admin registration API.' };
     } catch (e: unknown) {
+      console.error('[registerUser] Admin registration network error:', e);
       return { success: false, user: null, error: 'Network error in Admin registration.' };
     }
   }
@@ -430,11 +603,6 @@ export const registerUser = async (
 
     const referralCode = generateReferralCode(safeName);
 
-    let referredBy = userData.referredBy;
-    if (!referredBy && userData.referralCode) {
-      referredBy = (await resolveReferralCodeToUserId(userData.referralCode)) ?? undefined;
-    }
-
     const { data, error: profileError } = await supabase
       .from('profiles')
       .insert({
@@ -444,7 +612,7 @@ export const registerUser = async (
         role: 'user',
         status: 'active',
         referral_code: referralCode,
-        referred_by: referredBy ?? null,
+        referred_by: null,
         slug,
       })
       .select()
@@ -470,6 +638,16 @@ export const registerUser = async (
       }
     }
 
+    let referralNotice: string | null = null;
+    if (userData.referralCode?.trim()) {
+      const redeemed = await redeemReferralCode(userData.referralCode);
+      if (redeemed.success && redeemed.inviterId) {
+        newUser = { ...newUser, referredBy: redeemed.inviterId };
+      } else if (!redeemed.success) {
+        referralNotice = redeemed.message;
+      }
+    }
+
     const existingIndex = usersCache.findIndex((u) => u.id === newUser.id);
     if (existingIndex >= 0) {
       usersCache[existingIndex] = newUser;
@@ -477,7 +655,7 @@ export const registerUser = async (
       usersCache.push(newUser);
     }
 
-    return { success: true, user: newUser, error: null };
+    return { success: true, user: newUser, error: null, referralNotice };
   } catch (e: unknown) {
     console.error('Errore imprevisto in registerUser:', e);
     const msg = e instanceof Error ? e.message : 'Errore sconosciuto durante la registrazione.';
@@ -510,6 +688,54 @@ export const updateUser = async (updatedUser: User): Promise<void> => {
   if (!data || data.length === 0) throw new Error('Salvataggio fallito.');
 
   usersCache = usersCache.map((u) => (u.id === updatedUser.id ? updatedUser : u));
+};
+
+async function adminJsonHeaders(): Promise<Record<string, string>> {
+  const { getOptionalAccessToken } = await import('@/services/auth/authIdentity');
+  const token = await getOptionalAccessToken();
+  return {
+    'Content-Type': 'application/json',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
+
+async function readAdminError(response: Response): Promise<string> {
+  const body: unknown = await response.json().catch(() => null);
+  if (typeof body === 'object' && body !== null && 'error' in body) {
+    const message = Object.entries(body).find(([key]) => key === 'error')?.[1];
+    if (typeof message === 'string' && message.length > 0) return message;
+  }
+  return 'Operazione sugli utenti non riuscita.';
+}
+
+async function assertAdminSuccess(response: Response): Promise<void> {
+  if (!response.ok) throw new Error(await readAdminError(response));
+  const body: unknown = await response.json().catch(() => null);
+  if (typeof body !== 'object' || body === null) {
+    throw new Error('Risposta utente non valida.');
+  }
+  const success = Object.entries(body).find(([key]) => key === 'success')?.[1];
+  if (success !== true) throw new Error('Operazione utente non confermata.');
+}
+
+export const setAdminUserStatus = async (
+  id: string,
+  status: 'active' | 'suspended',
+): Promise<void> => {
+  const response = await fetch(`${import.meta.env.VITE_API_URL}/api/admin/profiles/${id}/status`, {
+    method: 'PATCH',
+    headers: await adminJsonHeaders(),
+    body: JSON.stringify({ status }),
+  });
+  await assertAdminSuccess(response);
+};
+
+export const deleteAdminUser = async (id: string): Promise<void> => {
+  const response = await fetch(`${import.meta.env.VITE_API_URL}/api/admin/profiles/${id}`, {
+    method: 'DELETE',
+    headers: await adminJsonHeaders(),
+  });
+  await assertAdminSuccess(response);
 };
 
 export const deleteUser = async (id: string): Promise<void> => {

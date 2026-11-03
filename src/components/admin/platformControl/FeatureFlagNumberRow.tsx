@@ -1,16 +1,29 @@
 import { Loader2 } from 'lucide-react';
 import type React from 'react';
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { getFeatureFlagAdminHelp } from '@/constants/platformFeatureFlags';
 import { evaluateFeatureFlag } from '@/domain/platformControl/evaluateFeatureFlag';
 import { usePlatformControlTypography } from '@/hooks/usePlatformControlTypography';
 import type { PlatformFeatureFlagRecord } from '@/types/platformControl';
+import { featureFlagNumberIssue } from './featureFlagNumberGuard';
+
+function finiteFlagNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
 
 interface FeatureFlagNumberRowProps {
   flag: PlatformFeatureFlagRecord;
   canWrite: boolean;
   schedulesSuspended?: boolean;
   onSave: (manualOverride: number | null) => Promise<void>;
+  /** Minimo incluso. Il campo stelle resta a 0. */
+  minimum?: number;
+  /** Massimo incluso. Null = nessun massimo. Il campo stelle resta a 5. */
+  maximum?: number | null;
+  /** Rifiuta i decimali. Il campo stelle accetta il decimo. */
+  integerOnly?: boolean;
+  /** Suffisso del valore mostrato. Il campo stelle resta «★». */
+  valueSuffix?: string;
 }
 
 export const FeatureFlagNumberRow: React.FC<FeatureFlagNumberRowProps> = ({
@@ -18,8 +31,13 @@ export const FeatureFlagNumberRow: React.FC<FeatureFlagNumberRowProps> = ({
   canWrite,
   schedulesSuspended = false,
   onSave,
+  minimum = 0,
+  maximum = 5,
+  integerOnly = false,
+  valueSuffix = '★',
 }) => {
   const ty = usePlatformControlTypography();
+  const errorId = useId();
   const evaluation = evaluateFeatureFlag(
     flag,
     { userRole: 'admin_all', isAuthenticated: true },
@@ -27,29 +45,32 @@ export const FeatureFlagNumberRow: React.FC<FeatureFlagNumberRowProps> = ({
     { schedulesSuspended },
   );
   const current =
-    typeof evaluation.effectiveValue === 'number'
-      ? evaluation.effectiveValue
-      : Number(flag.defaultValue);
+    finiteFlagNumber(evaluation.effectiveValue) ?? finiteFlagNumber(flag.defaultValue);
 
-  const [draft, setDraft] = useState(String(current));
+  const [draft, setDraft] = useState(current == null ? '' : String(current));
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const draftDirtyRef = useRef(false);
 
   useEffect(() => {
-    setDraft(String(current));
+    if (draftDirtyRef.current) return;
+    setDraft(current == null ? '' : String(current));
   }, [current]);
 
   const handleSave = async () => {
     if (!canWrite || isSaving) return;
-    const parsed = Number(draft);
-    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 5) {
-      setError('Inserire un numero tra 0 e 5.');
+    const issue = featureFlagNumberIssue(draft, { minimum, maximum, integerOnly });
+    if (issue) {
+      setError(issue);
       return;
     }
+    const parsed = Number(draft);
     setIsSaving(true);
     setError(null);
     try {
       await onSave(parsed);
+      draftDirtyRef.current = false;
+      setDraft(String(parsed));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Salvataggio non riuscito');
     } finally {
@@ -63,7 +84,15 @@ export const FeatureFlagNumberRow: React.FC<FeatureFlagNumberRowProps> = ({
     setError(null);
     try {
       await onSave(null);
-      setDraft(String(flag.defaultValue));
+      draftDirtyRef.current = false;
+      const cleared = evaluateFeatureFlag(
+        { ...flag, manualOverride: null },
+        { userRole: 'admin_all', isAuthenticated: true },
+        new Date(),
+        { schedulesSuspended },
+      );
+      const next = finiteFlagNumber(cleared.effectiveValue) ?? finiteFlagNumber(flag.defaultValue);
+      setDraft(next == null ? '' : String(next));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Reset non riuscito');
     } finally {
@@ -82,29 +111,39 @@ export const FeatureFlagNumberRow: React.FC<FeatureFlagNumberRowProps> = ({
             {getFeatureFlagAdminHelp(flag.key)}
           </p>
         </div>
-        <span className={`${ty.valueEmphasis} shrink-0 tabular-nums`}>{current}★</span>
+        <span className={`${ty.valueEmphasis} shrink-0 tabular-nums`}>
+          {current == null ? '—' : `${current}${valueSuffix}`}
+        </span>
       </div>
 
       <div className="flex flex-wrap items-center gap-2 mt-auto">
         <input
           type="number"
-          min={0}
-          max={5}
-          step={0.1}
+          min={minimum}
+          max={maximum ?? undefined}
+          step={integerOnly ? 1 : 0.1}
           value={draft}
           disabled={!canWrite || isSaving}
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={(e) => {
+            draftDirtyRef.current = true;
+            setDraft(e.target.value);
+          }}
           aria-label={flag.label}
-          className={`w-20 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 disabled:opacity-50 ${ty.input}`}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? errorId : undefined}
+          className={`w-20 min-h-11 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 disabled:opacity-50 ${ty.input}`}
         />
         {canWrite ? (
           <button
             type="button"
             onClick={() => void handleSave()}
             disabled={isSaving}
-            className={`px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 inline-flex items-center gap-1.5 touch-manipulation ${ty.btnPrimary}`}
+            aria-label="Salva"
+            aria-busy={isSaving}
+            className={`min-h-11 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 inline-flex items-center gap-1.5 touch-manipulation ${ty.btnPrimary}`}
           >
-            {isSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Salva'}
+            {isSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : null}
+            Salva
           </button>
         ) : null}
         {canWrite && flag.manualOverride !== null ? (
@@ -112,7 +151,7 @@ export const FeatureFlagNumberRow: React.FC<FeatureFlagNumberRowProps> = ({
             type="button"
             onClick={() => void handleClear()}
             disabled={isSaving}
-            className={`${ty.actionLink} hover:text-white disabled:opacity-50`}
+            className={`min-h-11 inline-flex items-center ${ty.actionLink} hover:text-white disabled:opacity-50`}
           >
             Default
           </button>
@@ -123,7 +162,11 @@ export const FeatureFlagNumberRow: React.FC<FeatureFlagNumberRowProps> = ({
         {flag.key} · {evaluation.source}
       </p>
 
-      {error ? <p className={ty.error}>{error}</p> : null}
+      {error ? (
+        <p id={errorId} role="alert" className={ty.error}>
+          {error}
+        </p>
+      ) : null}
     </article>
   );
 };

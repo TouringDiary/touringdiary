@@ -3,6 +3,7 @@ import { PLATFORM_FEATURE_FLAG_KEYS } from '@/constants/platformFeatureFlags';
 import { usePlatformControl } from '@/context/PlatformControlContext';
 import { usePlatformControlTypography } from '@/hooks/usePlatformControlTypography';
 import { FeatureFlagBooleanRow } from './FeatureFlagBooleanRow';
+import { FeatureFlagNumberRow } from './FeatureFlagNumberRow';
 
 interface MaintenancePanelProps {
   canWrite: boolean;
@@ -70,6 +71,56 @@ export const MaintenancePanel: React.FC<MaintenancePanelProps> = ({
                 onSave={(manualOverride, reason) => onMutateFlag(key, manualOverride, reason)}
               />
             </div>
+          );
+        })}
+      </div>
+
+      <p className={ty.helper}>
+        Porta un Amico — interruttore globale e importi del premio. Il valore iniziale è spento.
+      </p>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 sm:gap-4">
+        {(
+          [
+            PLATFORM_FEATURE_FLAG_KEYS.REFERRAL_PROGRAM,
+            PLATFORM_FEATURE_FLAG_KEYS.REFERRAL_FLASH,
+            PLATFORM_FEATURE_FLAG_KEYS.REFERRAL_PRO,
+          ] as const
+        ).map((key) => {
+          const flag = flagsByKey.get(key);
+          if (!flag) {
+            return (
+              <div
+                key={key}
+                className={`rounded-2xl border border-dashed border-slate-700 p-3 ${ty.helper}`}
+              >
+                Flag <code>{key}</code> non in cache — deploy migration richiesta.
+              </div>
+            );
+          }
+          if (flag.valueType === 'number') {
+            return (
+              <FeatureFlagNumberRow
+                key={key}
+                flag={flag}
+                canWrite={canWrite}
+                schedulesSuspended={schedulesSuspended}
+                minimum={0}
+                maximum={null}
+                integerOnly
+                valueSuffix=""
+                onSave={(manualOverride) => onMutateFlag(key, manualOverride)}
+              />
+            );
+          }
+          return (
+            <FeatureFlagBooleanRow
+              key={key}
+              flag={flag}
+              canWrite={canWrite}
+              schedulesSuspended={schedulesSuspended}
+              onSave={(manualOverride, reason) => onMutateFlag(key, manualOverride, reason)}
+            />
           );
         })}
       </div>

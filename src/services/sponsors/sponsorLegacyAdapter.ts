@@ -9,6 +9,7 @@ import type { PoiCategory } from '../../types';
 import type { SponsorRequest } from '../../types/models/Sponsor';
 import type { SponsorLifecycleStatus } from '../../types/shared/SponsorStatus';
 import { supabase } from '../supabaseClient';
+import { getTodayDateString } from './_internalTypes';
 import { SPONSOR_PUBLIC_LEGACY_LIST_SELECT } from './sponsorResolvers';
 
 type SponsorPricingPlanJoin = {
@@ -36,11 +37,6 @@ type SponsorPublicListRow = {
   end_date: string | null;
   pricing_versions?: SponsorPricingVersionJoin | SponsorPricingVersionJoin[] | null;
 };
-
-interface BootstrapSponsorsPayload {
-  success: boolean;
-  data?: SponsorPublicListRow[];
-}
 
 const firstJoinItem = <T>(value: T | T[] | null | undefined): T | undefined => {
   if (value == null) return undefined;
@@ -79,13 +75,169 @@ const normalizeLegacyPoiCategory = (category: string | null): PoiCategory | unde
   return undefined;
 };
 
-const isActiveSponsorRow = (row: SponsorPublicListRow, today: string): boolean =>
-  row.status === 'approved' &&
-  (!row.start_date || row.start_date <= today) &&
-  (!row.end_date || row.end_date >= today);
+const ISO_CIVIL_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
-const isBootstrapSponsorsPayload = (value: unknown): value is BootstrapSponsorsPayload =>
-  typeof value === 'object' && value !== null && 'success' in value;
+const CIVIL_MONTH_LENGTHS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
+
+function isGregorianLeapYear(year: number): boolean {
+  return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+}
+
+export function isIsoCivilDate(value: string): boolean {
+  const match = ISO_CIVIL_DATE.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12) return false;
+  const monthLength = CIVIL_MONTH_LENGTHS[month - 1] ?? 0;
+  const maxDay = month === 2 && isGregorianLeapYear(year) ? 29 : monthLength;
+  return day >= 1 && day <= maxDay;
+}
+
+export function isActivePublicSponsor(
+  status: string | null,
+  startDate: string | null,
+  endDate: string | null,
+  today: string,
+): boolean {
+  return (
+    status === 'approved' &&
+    startDate !== null &&
+    endDate !== null &&
+    isIsoCivilDate(startDate) &&
+    isIsoCivilDate(endDate) &&
+    isIsoCivilDate(today) &&
+    startDate <= today &&
+    endDate >= today
+  );
+}
+
+const isActiveSponsorRow = (row: SponsorPublicListRow, today: string): boolean =>
+  isActivePublicSponsor(row.status, row.start_date, row.end_date, today);
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const nullableString = (value: unknown): string | null | undefined => {
+  if (value === null) return null;
+  if (typeof value === 'string') return value;
+  return undefined;
+};
+
+const isBootstrapSponsorsPayload = (
+  value: unknown,
+): value is { success: boolean; data?: unknown[] } => {
+  if (!isRecord(value) || typeof value.success !== 'boolean') return false;
+  return value.data === undefined || Array.isArray(value.data);
+};
+
+const parsePricingPlan = (value: unknown): SponsorPricingPlanJoin | null => {
+  if (!isRecord(value)) return null;
+  const type = nullableString(value.type);
+  if (type === undefined) return null;
+  if (value.name === undefined) return { type, name: null };
+  const name = nullableString(value.name);
+  if (name === undefined) return null;
+  return { type, name };
+};
+
+export const parsePricingVersion = (value: unknown): SponsorPricingVersionJoin | null => {
+  if (!isRecord(value)) return null;
+  let price: number | null | undefined;
+  if (value.price === undefined) price = undefined;
+  else if (value.price === null) price = null;
+  else if (typeof value.price === 'number' && Number.isFinite(value.price)) price = value.price;
+  else return null;
+  if (value.plans === undefined) return { price };
+  if (value.plans === null) return { price, plans: null };
+  if (Array.isArray(value.plans)) {
+    const plans: SponsorPricingPlanJoin[] = [];
+    for (const item of value.plans) {
+      const plan = parsePricingPlan(item);
+      if (!plan) return null;
+      plans.push(plan);
+    }
+    return { price, plans };
+  }
+  const plan = parsePricingPlan(value.plans);
+  if (!plan) return null;
+  return { price, plans: plan };
+};
+
+const parsePricingVersions = (
+  value: unknown,
+): SponsorPublicListRow['pricing_versions'] | null | undefined => {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (Array.isArray(value)) {
+    const versions: SponsorPricingVersionJoin[] = [];
+    for (const item of value) {
+      const version = parsePricingVersion(item);
+      if (!version) return null;
+      versions.push(version);
+    }
+    return versions;
+  }
+  return parsePricingVersion(value);
+};
+
+const parseSponsorPublicListRow = (value: unknown): SponsorPublicListRow | null => {
+  if (!isRecord(value) || typeof value.id !== 'string' || value.id.length === 0) return null;
+  const companyName = nullableString(value.company_name);
+  const address = nullableString(value.address);
+  const cityId = nullableString(value.city_id);
+  const status = nullableString(value.status);
+  const tier = nullableString(value.tier);
+  const type = nullableString(value.type);
+  const poiCategory = nullableString(value.poi_category);
+  const startDate = nullableString(value.start_date);
+  const endDate = nullableString(value.end_date);
+  if (
+    companyName === undefined ||
+    address === undefined ||
+    cityId === undefined ||
+    status === undefined ||
+    tier === undefined ||
+    type === undefined ||
+    poiCategory === undefined ||
+    startDate === undefined ||
+    endDate === undefined
+  ) {
+    return null;
+  }
+  const vatNumber = nullableString(value.vat_number);
+  if (value.vat_number !== undefined && vatNumber === undefined) return null;
+  const row: SponsorPublicListRow = {
+    id: value.id,
+    company_name: companyName,
+    vat_number: vatNumber ?? undefined,
+    address,
+    city_id: cityId,
+    status,
+    tier,
+    type,
+    poi_category: poiCategory,
+    start_date: startDate,
+    end_date: endDate,
+  };
+  if (!('pricing_versions' in value)) return row;
+  const pricingVersions = parsePricingVersions(value.pricing_versions);
+  if (pricingVersions === null && value.pricing_versions !== null) return null;
+  row.pricing_versions = pricingVersions;
+  return row;
+};
+
+const parseSponsorPublicListRows = (value: unknown): SponsorPublicListRow[] | null => {
+  if (!Array.isArray(value)) return null;
+  const rows: SponsorPublicListRow[] = [];
+  for (const item of value) {
+    const row = parseSponsorPublicListRow(item);
+    if (!row) return null;
+    rows.push(row);
+  }
+  return rows;
+};
 
 const mapPublicListRowToSponsorRequest = (row: SponsorPublicListRow): SponsorRequest => {
   const planType = resolvePlanTypeFromPricingJoin(row.pricing_versions);
@@ -116,15 +268,24 @@ const mapPublicListRowToSponsorRequest = (row: SponsorPublicListRow): SponsorReq
  */
 export const getSponsorsAsync = async (): Promise<SponsorRequest[]> => {
   try {
-    const today = new Date().toISOString().split('T')[0];
+    const today = getTodayDateString();
     let rows: SponsorPublicListRow[] | null = null;
 
     try {
-      const apiResponse = await fetch(`${import.meta.env.VITE_API_URL}/api/bootstrap/sponsors`);
-      if (apiResponse.ok) {
+      const apiResponse = await fetch(`${import.meta.env?.VITE_API_URL}/api/bootstrap/sponsors`);
+      if (!apiResponse.ok) {
+        console.warn(
+          `[SponsorService] getSponsorsAsync risposta HTTP ${apiResponse.status}: fallback Supabase`,
+        );
+      } else {
         const apiData: unknown = await apiResponse.json();
-        if (isBootstrapSponsorsPayload(apiData) && apiData.success && apiData.data) {
-          rows = apiData.data.filter((row) => isActiveSponsorRow(row, today));
+        const parsed =
+          isBootstrapSponsorsPayload(apiData) && apiData.success === true && apiData.data
+            ? parseSponsorPublicListRows(apiData.data)
+            : null;
+        if (parsed) rows = parsed.filter((row) => isActiveSponsorRow(row, today));
+        else {
+          console.warn('[SponsorService] getSponsorsAsync payload non conforme: fallback Supabase');
         }
       }
     } catch {
@@ -138,16 +299,19 @@ export const getSponsorsAsync = async (): Promise<SponsorRequest[]> => {
         .from('sponsors')
         .select(SPONSOR_PUBLIC_LEGACY_LIST_SELECT)
         .eq('status', 'approved')
-        .or(`start_date.is.null,start_date.lte.${today}`)
-        .or(`end_date.is.null,end_date.gte.${today}`);
+        .lte('start_date', today)
+        .gte('end_date', today)
+        .or('city_id.not.is.null,region_id.not.is.null');
 
       if (error) throw error;
-      rows = (supaData ?? []) as SponsorPublicListRow[];
+      const parsed = parseSponsorPublicListRows(supaData ?? []);
+      if (!parsed) throw new Error('Risposta sponsor Supabase non conforme.');
+      rows = parsed.filter((row) => isActiveSponsorRow(row, today));
     }
 
     const activeRows = rows ?? [];
 
-    if (import.meta.env.DEV) {
+    if (import.meta.env?.DEV) {
       console.log(`[SponsorService] Active sponsors loaded from ${source}:`, activeRows.length);
     }
 

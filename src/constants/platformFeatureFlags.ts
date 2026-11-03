@@ -45,6 +45,10 @@ export const PLATFORM_FEATURE_FLAG_KEYS = {
    * OFF = freeze premi; XP e livelli restano attivi. Export PDF fuori scope.
    */
   GAMIFICATION_REWARDS: 'feature.gamification.rewards',
+  /** Interruttore globale Porta un Amico. Default spento finché i test finali non sono conclusi. */
+  REFERRAL_PROGRAM: 'feature.platform.referral',
+  REFERRAL_FLASH: 'feature.platform.referral_flash',
+  REFERRAL_PRO: 'feature.platform.referral_pro',
 } as const;
 
 export type PlatformFeatureFlagKey =
@@ -159,6 +163,19 @@ export const PLATFORM_FEATURE_FLAG_ADMIN_HELP: Record<PlatformFeatureFlagKey, st
     'Abilita o congela lo sblocco e il riscatto dei premi del catalogo Gamification.\n' +
     'Quando disattivato gli utenti continuano a guadagnare XP e a salire di livello, ma non possono sbloccare né riscattare premi. ' +
     'Alla riattivazione i punti già accumulati restano validi. L’Export PDF (benefit sottoscrizione) non è governato da questo interruttore.',
+
+  [PLATFORM_FEATURE_FLAG_KEYS.REFERRAL_PROGRAM]:
+    'Attiva o disattiva Porta un Amico per tutti.\n' +
+    'Quando è spento la sezione non compare, il riscatto e i nuovi premi sono bloccati anche se chiamati direttamente, e i codici personali già generati restano. ' +
+    'Il valore iniziale è spento.',
+
+  [PLATFORM_FEATURE_FLAG_KEYS.REFERRAL_FLASH]:
+    'Crediti Flash assegnati a invitato e invitante quando un codice valido viene riscattato.\n' +
+    'Numero intero, minimo 0. Il valore iniziale è 15. Vale per i riscatti successivi al salvataggio.',
+
+  [PLATFORM_FEATURE_FLAG_KEYS.REFERRAL_PRO]:
+    'Crediti Pro assegnati a invitato e invitante quando un codice valido viene riscattato.\n' +
+    'Numero intero, minimo 0. Il valore iniziale è 5. Vale per i riscatti successivi al salvataggio.',
 };
 
 /** Fallback se un flag non ha ancora voce in PLATFORM_FEATURE_FLAG_ADMIN_HELP. */

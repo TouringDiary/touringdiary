@@ -135,6 +135,7 @@ export const usePeopleAI = ({
     field: FamousPersonRequiredField | 'dates';
   } | null>(null);
   const activeDiscoveryRequestIdRef = useRef(0);
+  const wikidataRequestIdRef = useRef(0);
   const [wikidataImportUi, setWikidataImportUi] = useState<WikidataImportUiState | null>(null);
   const [wikidataImportProcessing, setWikidataImportProcessing] = useState(false);
   const [aiImageStepChoice, setAiImageStepChoice] = useState<AiImageStepChoice>(
@@ -256,40 +257,17 @@ export const usePeopleAI = ({
       };
       const saved = await saveCityPerson(cityId, newPerson);
       setPeopleList((prev) => [...prev, saved]);
-
+      setDiscoveryResults((prev) => prev.filter((p) => p.id !== person.id));
       try {
-        const wikidataLookup = await lookupWikidataP18Proposal({
-          label: saved.name,
-          description: saved.bio ?? person.bio ?? null,
-          cityName,
-        });
-
-        if (wikidataLookup.status === 'proposal') {
-          setWikidataImportUi({
-            personId: saved.id,
-            personName: saved.name,
-            proposal: wikidataLookup.proposal,
-            ambiguousCandidates: [],
-            errorMessage: null,
-          });
-        } else if (wikidataLookup.status === 'ambiguous') {
-          setWikidataImportUi({
-            personId: saved.id,
-            personName: saved.name,
-            proposal: null,
-            ambiguousCandidates: wikidataLookup.candidates,
-            errorMessage: wikidataLookup.message,
-          });
-        }
-      } catch (wikidataErr) {
-        console.warn(
-          `[usePeopleAI] Wikidata P18 lookup failed after save for «${saved.name}»; person kept.`,
-          wikidataErr,
+        await reloadCurrentCity();
+      } catch (refreshError) {
+        console.error('[usePeopleAI] importDiscoveryPerson refresh failed', refreshError);
+        const refreshMessage =
+          refreshError instanceof Error ? refreshError.message : String(refreshError);
+        alert(
+          `«${person.name}» è stato salvato, ma l'aggiornamento della città non è riuscito.\n\n${refreshMessage || 'Errore sconosciuto.'}\n\nLa persona non viene riproposta come da importare.`,
         );
       }
-
-      setDiscoveryResults((prev) => prev.filter((p) => p.id !== person.id));
-      await reloadCurrentCity();
     } catch (e) {
       console.error('[usePeopleAI] importDiscoveryPerson failed', e);
       setDiscoveryResults((prev) =>
@@ -461,7 +439,14 @@ export const usePeopleAI = ({
       const updated: FamousPerson = { ...person, [field]: value };
       await saveCityPerson(cityId, toSaveCityPersonInput(updated));
       setPeopleList((prev) => prev.map((p) => (p.id === person.id ? updated : p)));
-      await reloadCurrentCity();
+      try {
+        await reloadCurrentCity();
+      } catch (refreshError) {
+        console.error(
+          `[usePeopleAI] completeMissingFieldWithAi(${field}) salvato; aggiornamento città non riuscito`,
+          refreshError,
+        );
+      }
       return updated;
     } catch (e) {
       console.error(`[usePeopleAI] completeMissingFieldWithAi(${field}) failed`, e);
@@ -508,7 +493,14 @@ export const usePeopleAI = ({
 
       const saved = await saveCityPerson(cityId, toSaveCityPersonInput(merged));
       setPeopleList((prev) => prev.map((p) => (p.id === person.id ? saved : p)));
-      await reloadCurrentCity();
+      try {
+        await reloadCurrentCity();
+      } catch (refreshError) {
+        console.error(
+          '[usePeopleAI] recoverPersonDatesWithAi salvato; aggiornamento città non riuscito',
+          refreshError,
+        );
+      }
       return saved;
     } catch (e) {
       console.error('[usePeopleAI] recoverPersonDatesWithAi failed', e);
@@ -611,25 +603,91 @@ export const usePeopleAI = ({
     return results;
   };
 
+  const requestManualWikidataLookup = async (person: {
+    id?: string;
+    name: string;
+    bio?: string | null;
+  }) => {
+    if (!person.id) return;
+    const requestId = ++wikidataRequestIdRef.current;
+    setWikidataImportProcessing(true);
+    setWikidataImportUi({
+      personId: person.id,
+      personName: person.name,
+      proposal: null,
+      ambiguousCandidates: [],
+      errorMessage: null,
+    });
+    try {
+      const wikidataLookup = await lookupWikidataP18Proposal({
+        label: person.name,
+        description: person.bio ?? null,
+        cityName,
+      });
+      if (requestId !== wikidataRequestIdRef.current) return;
+      if (wikidataLookup.status === 'proposal') {
+        setWikidataImportUi({
+          personId: person.id,
+          personName: person.name,
+          proposal: wikidataLookup.proposal,
+          ambiguousCandidates: [],
+          errorMessage: null,
+        });
+      } else if (wikidataLookup.status === 'ambiguous') {
+        setWikidataImportUi({
+          personId: person.id,
+          personName: person.name,
+          proposal: null,
+          ambiguousCandidates: wikidataLookup.candidates,
+          errorMessage: wikidataLookup.message,
+        });
+      } else {
+        setWikidataImportUi({
+          personId: person.id,
+          personName: person.name,
+          proposal: null,
+          ambiguousCandidates: [],
+          errorMessage: wikidataLookup.message,
+        });
+      }
+    } catch (wikidataErr) {
+      if (requestId !== wikidataRequestIdRef.current) return;
+      const message = wikidataErr instanceof Error ? wikidataErr.message : String(wikidataErr);
+      setWikidataImportUi({
+        personId: person.id,
+        personName: person.name,
+        proposal: null,
+        ambiguousCandidates: [],
+        errorMessage: message,
+      });
+    } finally {
+      if (requestId === wikidataRequestIdRef.current) setWikidataImportProcessing(false);
+    }
+  };
+
   const closeWikidataImportUi = () => {
+    wikidataRequestIdRef.current += 1;
     setWikidataImportUi(null);
     setWikidataImportProcessing(false);
   };
 
   const selectWikidataCandidate = async (candidate: WikidataCandidate) => {
     if (!wikidataImportUi) return;
+    const requestId = wikidataRequestIdRef.current;
+    const personId = wikidataImportUi.personId;
     setWikidataImportProcessing(true);
     setWikidataImportUi((prev) =>
-      prev ? { ...prev, errorMessage: null, ambiguousCandidates: [] } : prev,
+      prev && prev.personId === personId ? { ...prev, errorMessage: null } : prev,
     );
     try {
       const lookup = await lookupWikidataP18Proposal({
         label: candidate.label,
         knownQid: candidate.qid,
       });
+      if (requestId !== wikidataRequestIdRef.current) return;
       if (lookup.status === 'proposal') {
         setWikidataImportUi((prev) =>
-          prev
+          prev && prev.personId === personId
             ? {
                 ...prev,
                 proposal: lookup.proposal,
@@ -638,24 +696,45 @@ export const usePeopleAI = ({
               }
             : prev,
         );
-      } else {
+      } else if (lookup.status === 'ambiguous') {
         setWikidataImportUi((prev) =>
-          prev
+          prev && prev.personId === personId
             ? {
                 ...prev,
                 proposal: null,
-                errorMessage: lookup.status === 'error' ? lookup.message : lookup.message,
+                ambiguousCandidates: lookup.candidates,
+                errorMessage: lookup.message,
+              }
+            : prev,
+        );
+      } else {
+        setWikidataImportUi((prev) =>
+          prev && prev.personId === personId
+            ? {
+                ...prev,
+                proposal: null,
+                ambiguousCandidates: [],
+                errorMessage: lookup.message,
               }
             : prev,
         );
       }
+    } catch (e) {
+      if (requestId !== wikidataRequestIdRef.current) return;
+      const message = e instanceof Error ? e.message : 'Ricerca Wikidata non riuscita.';
+      setWikidataImportUi((prev) =>
+        prev && prev.personId === personId ? { ...prev, errorMessage: message } : prev,
+      );
     } finally {
-      setWikidataImportProcessing(false);
+      if (requestId === wikidataRequestIdRef.current) setWikidataImportProcessing(false);
     }
   };
 
   const confirmWikidataCommonsImport = async (proposal: WikidataP18Proposal) => {
     if (!wikidataImportUi?.personId) return;
+    const requestId = wikidataRequestIdRef.current;
+    const personId = wikidataImportUi.personId;
+    const personName = wikidataImportUi.personName;
     setWikidataImportProcessing(true);
     try {
       const result = await runCommonsDownloadPipeline({
@@ -663,32 +742,49 @@ export const usePeopleAI = ({
         adminConfirmedQid: true,
         entity: {
           entityType: 'city_person',
-          entityId: wikidataImportUi.personId,
+          entityId: personId,
           cityId,
         },
       });
 
       const imported = asCommonsDownloadImported(result);
+      if (requestId !== wikidataRequestIdRef.current) return;
       if ('failed' in imported) {
         setWikidataImportUi((prev) =>
-          prev
+          prev && prev.personId === personId
             ? { ...prev, errorMessage: `${imported.failed.stage}: ${imported.failed.message}` }
             : prev,
         );
         return;
       }
+    } catch (e) {
+      if (requestId !== wikidataRequestIdRef.current) return;
+      const message = e instanceof Error ? e.message : String(e);
+      setWikidataImportUi((prev) =>
+        prev && prev.personId === personId ? { ...prev, errorMessage: message } : prev,
+      );
+      return;
+    } finally {
+      if (requestId === wikidataRequestIdRef.current) setWikidataImportProcessing(false);
+    }
 
+    if (requestId !== wikidataRequestIdRef.current) return;
+    const pendingValidationMessage = `Import Wikimedia per «${personName}» resta DA VALIDARE. I controlli automatici non convalidano la foto e l'immagine corrente della persona non è stata sostituita.`;
+    try {
       await reloadCurrentCity();
+    } catch (refreshError) {
+      if (requestId !== wikidataRequestIdRef.current) return;
+      const refreshMessage =
+        refreshError instanceof Error ? refreshError.message : String(refreshError);
       closeWikidataImportUi();
       alert(
-        `Import Wikimedia per «${wikidataImportUi.personName}» resta DA VALIDARE. I controlli automatici non convalidano la foto e l'immagine corrente della persona non è stata sostituita.`,
+        `${pendingValidationMessage} L'aggiornamento della città non è riuscito (${refreshMessage}). L'importazione è già completata: non ripeterla.`,
       );
-    } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      setWikidataImportUi((prev) => (prev ? { ...prev, errorMessage: message } : prev));
-    } finally {
-      setWikidataImportProcessing(false);
+      return;
     }
+    if (requestId !== wikidataRequestIdRef.current) return;
+    closeWikidataImportUi();
+    alert(pendingValidationMessage);
   };
 
   return {
@@ -703,6 +799,7 @@ export const usePeopleAI = ({
     wikidataImportUi,
     wikidataImportProcessing,
     closeWikidataImportUi,
+    requestManualWikidataLookup,
     selectWikidataCandidate,
     confirmWikidataCommonsImport,
     runDiscovery,

@@ -5,7 +5,7 @@ export type UserStatus = 'active' | 'inactive' | 'suspended' | 'pending';
 // Codici Permessi (ACL)
 export type PermissionCode =
   // ADMIN ALL (Super Admin)
-  | 'ADM-USR-FULL' // Gestione completa utenti (Ban, Ruoli)
+  | 'ADM-USR-FULL' // Sospensione e cancellazione utenti
   | 'ADM-CNT-FULL' // Gestione completa contenuti
   | 'ADM-SET-FULL' // Impostazioni globali
   | 'ADM-LYT-EDIT' // Modifica layout

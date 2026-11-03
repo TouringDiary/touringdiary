@@ -516,43 +516,48 @@ export const ProvinceModal = ({
           {/* BOTTOM: TOGGLE + OK — verticale su mobile, in linea da tablet/desktop */}
           <div className="flex flex-col md:flex-row items-stretch gap-3 mb-2">
             {/* TOGGLE "TUTTO INCLUSO" */}
-            <button
-              type="button"
-              onClick={handleToggle}
-              aria-pressed={mergeEnabled}
-              className={`flex-1 flex items-center gap-3 md:gap-4 p-4 min-h-[44px] rounded-2xl border cursor-pointer transition-all shadow-lg group hover:border-indigo-500/50 text-left ${mergeEnabled ? 'bg-indigo-900/10 border-indigo-500/40' : 'bg-slate-900 border-slate-800'}`}
-            >
-              {/* SWITCH UI - COMPACT */}
-              <span
-                aria-hidden="true"
-                className={`w-11 h-6 rounded-full p-1 transition-colors flex items-center shrink-0 ${mergeEnabled ? 'bg-indigo-500' : 'bg-slate-700'}`}
+            {onToggleMerge ? (
+              <button
+                type="button"
+                onClick={handleToggle}
+                aria-pressed={mergeEnabled}
+                className={`flex-1 flex items-center gap-3 md:gap-4 p-4 min-h-[44px] rounded-2xl border cursor-pointer transition-all shadow-lg group hover:border-indigo-500/50 text-left ${mergeEnabled ? 'bg-indigo-900/10 border-indigo-500/40' : 'bg-slate-900 border-slate-800'}`}
               >
+                {/* SWITCH UI - COMPACT */}
                 <span
-                  className={`w-4 h-4 rounded-full bg-white shadow-md transition-transform duration-300 ${mergeEnabled ? 'translate-x-5' : 'translate-x-0'}`}
-                />
-              </span>
-
-              {/* TEXT CONTENT - colonna su mobile, riga su desktop */}
-              <span className="flex-1 min-w-0 flex flex-col md:flex-row md:items-center gap-1 md:gap-3">
-                <span className="flex items-center gap-2 shrink-0">
-                  <span
-                    className={`text-sm md:text-base font-bold uppercase tracking-wide whitespace-nowrap ${mergeEnabled ? 'text-indigo-300' : 'text-white'}`}
-                  >
-                    Modalità "Tutto Incluso"
-                  </span>
-                  {mergeEnabled && (
-                    <Layers className="w-4 h-4 text-indigo-400 animate-pulse" aria-hidden="true" />
-                  )}
-                </span>
-                <span
-                  className="hidden md:block w-px h-4 bg-slate-700 shrink-0"
                   aria-hidden="true"
-                />
-                <span className="text-xs md:text-sm text-slate-300 leading-snug md:leading-none md:truncate w-full">
-                  I contenuti delle città selezionate saranno fusi in un'unica lista esplorabile!
+                  className={`w-11 h-6 rounded-full p-1 transition-colors flex items-center shrink-0 ${mergeEnabled ? 'bg-indigo-500' : 'bg-slate-700'}`}
+                >
+                  <span
+                    className={`w-4 h-4 rounded-full bg-white shadow-md transition-transform duration-300 ${mergeEnabled ? 'translate-x-5' : 'translate-x-0'}`}
+                  />
                 </span>
-              </span>
-            </button>
+
+                {/* TEXT CONTENT - colonna su mobile, riga su desktop */}
+                <span className="flex-1 min-w-0 flex flex-col md:flex-row md:items-center gap-1 md:gap-3">
+                  <span className="flex items-center gap-2 shrink-0">
+                    <span
+                      className={`text-sm md:text-base font-bold uppercase tracking-wide whitespace-nowrap ${mergeEnabled ? 'text-indigo-300' : 'text-white'}`}
+                    >
+                      Modalità "Tutto Incluso"
+                    </span>
+                    {mergeEnabled && (
+                      <Layers
+                        className="w-4 h-4 text-indigo-400 animate-pulse"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </span>
+                  <span
+                    className="hidden md:block w-px h-4 bg-slate-700 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="text-xs md:text-sm text-slate-300 leading-snug md:leading-none md:truncate w-full">
+                    I contenuti delle città selezionate saranno fusi in un'unica lista esplorabile!
+                  </span>
+                </span>
+              </button>
+            ) : null}
 
             {/* TASTO OK - full width su mobile */}
             <button

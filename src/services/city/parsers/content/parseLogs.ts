@@ -42,3 +42,32 @@ export const appendGenerationLogs = (
 
   return [...base, ...validEntries];
 };
+
+/**
+ * Parte di `entries` non già presente come suffisso di `existing`.
+ * Il secondo salvataggio degli stessi log non li concatena di nuovo.
+ */
+export function generationLogEntriesNotYetStored(
+  existing: readonly string[] | null | undefined,
+  entries: readonly string[] | null | undefined,
+): string[] {
+  const base = existing ?? [];
+  const incoming = (entries ?? []).filter(
+    (entry): entry is string => typeof entry === 'string' && entry.length > 0,
+  );
+  const limit = Math.min(base.length, incoming.length);
+  for (let size = limit; size >= 0; size -= 1) {
+    let matches = size === 0;
+    if (size > 0) {
+      matches = true;
+      for (let index = 0; index < size; index += 1) {
+        if (base[base.length - size + index] !== incoming[index]) {
+          matches = false;
+          break;
+        }
+      }
+    }
+    if (matches) return incoming.slice(size);
+  }
+  return incoming;
+}

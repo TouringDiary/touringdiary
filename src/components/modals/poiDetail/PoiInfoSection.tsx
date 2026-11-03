@@ -18,6 +18,12 @@ import { useShare } from '../../../hooks/useShare';
 import { affiliateTrackingService } from '../../../services/affiliateTrackingService';
 import { enrichAffiliateUrl, type PartnerType } from '../../../utils/affiliateNetwork';
 
+function usableBookingUrl(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 interface PoiInfoSectionProps {
   poi: PointOfInterest;
   onSuggestEdit?: (poiName: string) => void;
@@ -61,12 +67,13 @@ export const PoiInfoSection = ({ poi, onSuggestEdit }: PoiInfoSectionProps) => {
   const affiliateBtnClass =
     'flex min-h-11 w-full items-center justify-between rounded-lg border p-2 text-[10px] font-bold uppercase tracking-wide transition-all lg:min-h-0';
 
+  const bookingUrl = usableBookingUrl(poi.affiliate?.booking);
+  const tripadvisorUrl = usableBookingUrl(poi.affiliate?.tripadvisor);
+  const theforkUrl = usableBookingUrl(poi.affiliate?.thefork);
+  const getyourguideUrl = usableBookingUrl(poi.affiliate?.getyourguide);
+  const websiteUrl = usableBookingUrl(poi.contactInfo?.website);
   const hasBookableLinks = Boolean(
-    poi.affiliate?.booking ||
-      poi.affiliate?.tripadvisor ||
-      poi.affiliate?.thefork ||
-      poi.affiliate?.getyourguide ||
-      poi.contactInfo?.website,
+    bookingUrl || tripadvisorUrl || theforkUrl || getyourguideUrl || websiteUrl,
   );
 
   const handleAffiliateClick = (e: React.MouseEvent, partner: PartnerType, rawUrl: string) => {
@@ -319,7 +326,7 @@ export const PoiInfoSection = ({ poi, onSuggestEdit }: PoiInfoSectionProps) => {
                 onClick={() => onSuggestEdit(poi.name)}
                 className="flex min-h-11 w-fit items-center gap-2 rounded-lg border border-indigo-500/30 px-3 py-1.5 text-[10px] font-bold uppercase text-indigo-400 transition-colors hover:bg-indigo-900/20 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/50"
               >
-                <Flag className="h-3 w-3" aria-hidden /> Segnala / Rivendica
+                <Flag className="h-3 w-3" aria-hidden /> Sponsor/Segnala
               </button>
             )}
           </div>
@@ -329,60 +336,56 @@ export const PoiInfoSection = ({ poi, onSuggestEdit }: PoiInfoSectionProps) => {
               <h4 className="text-[9px] font-black text-slate-500 uppercase tracking-widest ml-1 mb-1">
                 Prenota Ora
               </h4>
-              {poi.affiliate?.booking && (
+              {bookingUrl ? (
                 <button
                   type="button"
-                  onClick={(e) => handleAffiliateClick(e, 'booking', poi.affiliate!.booking!)}
+                  onClick={(e) => handleAffiliateClick(e, 'booking', bookingUrl)}
                   className={`${affiliateBtnClass} bg-[#003580] text-white shadow-md border-white/10 hover:bg-[#0048a8]`}
                 >
                   <span>Booking.com</span>
                   <Ticket className="w-3.5 h-3.5" />
                 </button>
-              )}
-              {poi.affiliate?.tripadvisor && (
+              ) : null}
+              {tripadvisorUrl ? (
                 <button
                   type="button"
-                  onClick={(e) =>
-                    handleAffiliateClick(e, 'tripadvisor', poi.affiliate!.tripadvisor!)
-                  }
+                  onClick={(e) => handleAffiliateClick(e, 'tripadvisor', tripadvisorUrl)}
                   className={`${affiliateBtnClass} bg-[#00AA6C] text-white shadow-md border-white/10 hover:bg-[#00c980]`}
                 >
                   <span>TripAdvisor</span>
                   <Globe className="w-3.5 h-3.5" />
                 </button>
-              )}
-              {poi.affiliate?.thefork && (
+              ) : null}
+              {theforkUrl ? (
                 <button
                   type="button"
-                  onClick={(e) => handleAffiliateClick(e, 'thefork', poi.affiliate!.thefork!)}
+                  onClick={(e) => handleAffiliateClick(e, 'thefork', theforkUrl)}
                   className={`${affiliateBtnClass} bg-[#58902d] text-white shadow-md border-white/10 hover:bg-[#6fb338]`}
                 >
                   <span>TheFork</span>
                   <Utensils className="w-3.5 h-3.5" />
                 </button>
-              )}
-              {poi.affiliate?.getyourguide && (
+              ) : null}
+              {getyourguideUrl ? (
                 <button
                   type="button"
-                  onClick={(e) =>
-                    handleAffiliateClick(e, 'getyourguide', poi.affiliate!.getyourguide!)
-                  }
+                  onClick={(e) => handleAffiliateClick(e, 'getyourguide', getyourguideUrl)}
                   className={`${affiliateBtnClass} bg-[#FF5533] text-white shadow-md border-white/10 hover:bg-[#ff7755]`}
                 >
                   <span>GetYourGuide</span>
                   <Ticket className="w-3.5 h-3.5" />
                 </button>
-              )}
-              {poi.contactInfo?.website && (
+              ) : null}
+              {websiteUrl ? (
                 <button
                   type="button"
-                  onClick={(e) => handleAffiliateClick(e, 'website', poi.contactInfo!.website!)}
+                  onClick={(e) => handleAffiliateClick(e, 'website', websiteUrl)}
                   className={`${affiliateBtnClass} border-slate-700 bg-slate-800 text-slate-300 shadow-md hover:bg-slate-700`}
                 >
                   <span>Sito Ufficiale</span>
                   <RotateCw className="w-3.5 h-3.5" />
                 </button>
-              )}
+              ) : null}
             </div>
           )}
         </div>
@@ -404,7 +407,7 @@ export const PoiInfoSection = ({ poi, onSuggestEdit }: PoiInfoSectionProps) => {
               onClick={() => onSuggestEdit(poi.name)}
               className="flex shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border border-indigo-500/30 px-3 py-1.5 text-[10px] font-bold uppercase text-indigo-400 transition-colors hover:bg-indigo-900/20 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/50"
             >
-              <Flag className="h-3 w-3" aria-hidden /> Segnala / Rivendica
+              <Flag className="h-3 w-3" aria-hidden /> Sponsor/Segnala
             </button>
           )}
         </div>

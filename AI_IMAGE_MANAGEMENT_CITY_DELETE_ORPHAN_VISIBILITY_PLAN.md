@@ -1,9 +1,9 @@
 # City Delete — Orphan, Relink e visibilità globale contenuti
 
-> **Stato documento:** Piano progettuale / audit consolidato  
-> **Data:** 2026-09-30  
-> **Scope:** Documentazione e pianificazione **ONLY** — nessuna implementazione in questo documento  
-> **Separazione processo:** Questo lavoro è **distinto** dalla validazione dei deliverable Fase 2 già sviluppati (INT-09 migration, Wikimedia, UI delete, ecc.)
+> **Ruolo:** piano specialistico del 2026-09-30 su orfani, relink e visibilità dopo la cancellazione città. Non è il registro del delta e non è una fonte di decisioni parallela al Master Plan.  
+> **Decisioni vincolanti:** `AI_IMAGE_MANAGEMENT_MASTER_PLAN.md`. **Delta:** `AI_IMAGE_MANAGEMENT_REQUIREMENTS_RECONCILIATION.md`, in particolare REQ-CITY-DELETE e REQ-CITY-ORPHAN.  
+> **Come leggere le etichette nel corpo:** «DECISIONE CHIUSA» è una chiusura dichiarata da questo piano in quella data. È vincolante solo se la stessa regola è nel Master Plan. Il 2026-10-11 l’Appendice Q.2 conferma che una città tolta dal catalogo non è pubblica e che i salvataggi restano. Il flag ONLINE per categoria resta una proposta di questo piano e non si sviluppa.  
+> **Data:** 2026-09-30. Scope di allora: solo documentazione. Distinto dalla validazione dei file INT-09.
 
 ---
 
@@ -11,7 +11,7 @@
 
 | Etichetta | Significato |
 |-----------|-------------|
-| **DECISIONE CHIUSA** | Vincolo di prodotto/architettura già approvato — non modificare senza nuova decisione |
+| **DECISIONE CHIUSA** | Etichetta interna di questo piano al 2026-09-30. Non è, da sola, una decisione del Master Plan. Vale come requisito solo se la stessa regola è in `AI_IMAGE_MANAGEMENT_MASTER_PLAN.md`. Altrimenti è REQ-CITY-ORPHAN, bloccata. |
 | **PROPOSTA** | Direzione in valutazione, non approvata per implementazione |
 | **IPOTESI DA VALIDARE** | Da confermare con audit tecnico / prodotto |
 | **PROBLEMA RISCONTRATO** | Gap o non-conformità rilevata nel repo |
@@ -21,7 +21,7 @@
 
 ## 1. Contesto
 
-**DECISIONE CHIUSA (processo):** Fase 2 Image Management include sviluppo INT-09 (`delete_city_admin`, FK, soft-delete, relink città) e altri deliverable. La **validazione** di quei file procede **prima** di qualsiasi refactor per visibilità globale.
+**DECISIONE CHIUSA (processo di questo piano al 2026-09-30, non un registro del delta):** Fase 2 Image Management include sviluppo INT-09 (`delete_city_admin`, FK, soft-delete, relink città) e altri deliverable. La **validazione** di quei file procede **prima** di qualsiasi refactor per visibilità globale.
 
 **PROPOSTA:** Separare lo **stato editoriale/moderativo** del contenuto dalla **pubblicabilità** derivata da:
 - contesto città (published vs draft vs deleted_orphan);
@@ -82,7 +82,7 @@
 1. **COSA VUOI FARE?** → `[ CANCELLA ]` | `[ CONSERVA ]`
 2. Se **CONSERVA** → elenco categorie (inventario §14) con toggle **ONLINE ON/OFF** per categoria.
 
-**DECISIONE CHIUSA (Fase 2 in validazione):** implementazione attuale = matrice §37.4 ridotta a 3 flag + shops sempre cancellati + eventi/servizi/guide/operatori sempre DELETE (INT-09). **Non** confondere con PROPOSTA modale futuro.
+**DECISIONE CHIUSA (descrizione INT-09 in questo piano al 2026-09-30; il delta resta REQ-CITY-DELETE):** implementazione attuale = matrice §37.4 ridotta a 3 flag + shops sempre cancellati + eventi/servizi/guide/operatori sempre DELETE (INT-09). **Non** confondere con PROPOSTA modale futuro.
 
 ---
 
@@ -117,7 +117,7 @@
 
 ## 8. Regola draft / deleted_orphan (città)
 
-**DECISIONE CHIUSA:**
+**DECISIONE CHIUSA (etichetta di questo piano al 2026-09-30; vincolante solo se la stessa regola è nel Master Plan; altrimenti è REQ-CITY-ORPHAN, bloccata):**
 
 - `published` → città **pubblicamente raggiungibile** (subject to catalog rules).
 - `draft` → **non** pubblicamente raggiungibile.
@@ -142,7 +142,7 @@
 
 ## 9. Regola admin_all
 
-**DECISIONE CHIUSA:** Il blocco pubblico **non** applica ad admin. Admin deve vedere draft, deleted_orphan, contenuti CONSERVA, ONLINE OFF, ORFANE, MF2, IM.
+**DECISIONE CHIUSA (etichetta di questo piano al 2026-09-30; vincolante solo se la stessa regola è nel Master Plan; altrimenti è REQ-CITY-ORPHAN, bloccata):** Il blocco pubblico **non** applica ad admin. Admin deve vedere draft, deleted_orphan, contenuti CONSERVA, ONLINE OFF, ORFANE, MF2, IM.
 
 **Evidenza:** `CitiesListTab`, `AdminCityEditor`, `PhotoModeration`, `AdminReportsHub`, RPC guarded ma invocabili da admin autenticato.
 
@@ -269,7 +269,7 @@ Legenda colonne: **Cons/Canc** = oggi INT-09; **Pub senza city*** = altre superf
 
 ## 20–21. Image Management e content_reports
 
-**DECISIONE CHIUSA:** CONSERVA non DELETE assignment/history/assets; revoke solo path CANCELLA / D90.
+**DECISIONE CHIUSA (etichetta di questo piano al 2026-09-30; vincolante solo se la stessa regola è nel Master Plan; altrimenti è REQ-CITY-ORPHAN, bloccata):** CONSERVA non DELETE assignment/history/assets; revoke solo path CANCELLA / D90.
 
 **PROPOSTA:** IM invariato al delete; pubblicabilità = layer sopra (city + ONLINE + MF2).
 

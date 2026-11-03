@@ -1,4 +1,3 @@
-import { calculateDistance } from '../services/geo';
 import type {
   DatabasePoiInsert,
   DatabasePoiStaging,
@@ -13,13 +12,61 @@ import { enrichStagingPoi } from './ai/generators/poiGenerator';
 import type { RatedPoiResult } from './ai/generators/qualityGenerator';
 import { supabase } from './supabaseClient';
 
-function escapeLikePattern(str: string): string {
-  return str.replace(/\\/g, '\\\\').replace(/[%_]/g, '\\$&');
+const POSTGREST_MAX_ROWS = 1000;
+
+export function escapePostgrestIlike(term: string): string {
+  for (const char of term) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code <= 31 || code === 127) {
+      throw new Error('Termine di ricerca staging non utilizzabile.');
+    }
+  }
+  const likeLiteral = term.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_');
+  const quoted = likeLiteral.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+  return `"%${quoted}%"`;
 }
 
-function escapePostgrestIlike(term: string): string {
-  const escaped = term.replace(/\\/g, '\\\\').replace(/[%_]/g, '\\$&').replace(/"/g, '\\"');
-  return `"%${escaped}%"`;
+async function walkPagesUntilEmpty<T extends { id: string }>(
+  fetchPage: (afterId: string | null) => Promise<T[]>,
+  visit: (row: T) => void,
+): Promise<void> {
+  let afterId: string | null = null;
+  for (;;) {
+    const page = await fetchPage(afterId);
+    if (page.length === 0) return;
+    let previous: string | null = afterId;
+    for (const row of page) {
+      if (
+        typeof row.id !== 'string' ||
+        row.id.length === 0 ||
+        (previous !== null && row.id <= previous)
+      ) {
+        throw new Error('[Staging] Paginazione interrotta: identificativo non crescente.');
+      }
+      previous = row.id;
+      visit(row);
+    }
+    if (previous === null || previous === afterId) {
+      throw new Error('[Staging] Paginazione interrotta: il cursore non avanza.');
+    }
+    afterId = previous;
+  }
+}
+
+export async function readPagesUntilEmpty<T extends { id: string }>(
+  fetchPage: (afterId: string | null) => Promise<T[]>,
+): Promise<T[]> {
+  const rows: T[] = [];
+  await walkPagesUntilEmpty(fetchPage, (row) => {
+    rows.push(row);
+  });
+  return rows;
+}
+
+function stagingPage<T>(data: T[] | null, error: { message: string } | null): T[] {
+  if (error) throw new Error(error.message);
+  if (data === null) throw new Error('[Staging] Paginazione interrotta: risposta assente.');
+  return data;
 }
 
 export interface StagingFilter {
@@ -66,6 +113,18 @@ const STAGING_MAX_PAGE_SIZE = 200;
 
 const STAGING_ITEMS_BY_IDS_CHUNK = 50;
 const STAGING_ITEMS_BY_IDS_CONCURRENCY = 4;
+const STAGING_WRITE_CHUNK = 50;
+
+function uniqueStagingIds(ids: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const id of ids) {
+    if (id.length === 0 || seen.has(id)) continue;
+    seen.add(id);
+    unique.push(id);
+  }
+  return unique;
+}
 
 /** Tutti e 7 i giorni canonici, senza espansione o normalizzazione Lun–Dom. */
 function enrichmentOpeningDaysAreComplete(days: string[]): boolean {
@@ -98,9 +157,11 @@ function requireOpeningHoursFromEnrichment(
   }
 
   const morning = openingHours?.trim() ?? '';
-  if (morning.length === 0) {
+  const openingRange = '(?:[01]\\d|2[0-3]):[0-5]\\d\\s*-\\s*(?:[01]\\d|2[0-3]):[0-5]\\d';
+  const openingSlot = new RegExp(`^${openingRange}(?:\\s*,\\s*${openingRange})*$`);
+  if (!openingSlot.test(morning)) {
     throw new Error(
-      `[Staging] Promote blocked: opening hours time slot missing for "${poiName}" (openingHours string required).`,
+      `[Staging] Promote blocked: opening hours time slot missing or malformed for "${poiName}" (expected HH:MM - HH:MM).`,
     );
   }
 
@@ -113,20 +174,184 @@ function requireOpeningHoursFromEnrichment(
   };
 }
 
-/** ID POI deterministico e collision-safe (osm_id distinti → id distinti). */
-function buildPoiIdFromOsmId(osmId: string): string {
-  const trimmed = osmId.trim();
-  const encoded = trimmed.replace(/[^A-Za-z0-9_-]/g, (ch) => {
-    const code = ch.codePointAt(0);
-    return code === undefined ? '_' : `_x${code.toString(16)}x_`;
-  });
+const OSM_ID_LITERAL = /[A-Za-z0-9_-]/;
+const OSM_ESCAPE_PREFIX = /^_x[0-9a-f]+x_/;
+
+/**
+ * Codifica iniettiva sui code unit UTF-16. Gli spazi restano nel risultato.
+ * `/` resta `_x2fx_` e uno `_` che introduce già `_x…x_` resta `_x5fx_`.
+ * Lo stesso `_` viene escapato se il carattere successivo non è letterale e,
+ * insieme al prefisso `_x` + esadecimale canonico + `x`, formerebbe una
+ * sequenza di escape già prodotta dall'algoritmo.
+ */
+function isLowerHexDigit(char: string): boolean {
+  return /^[0-9a-f]$/.test(char);
+}
+
+function isCanonicalGeneratedEscape(hex: string): boolean {
+  if (!/^(?:0|[1-9a-f][0-9a-f]*)$/.test(hex)) return false;
+  const code = Number.parseInt(hex, 16);
+  if (!Number.isInteger(code) || code < 0 || code > 0xffff || code.toString(16) !== hex) {
+    return false;
+  }
+  return code === 0x5f || !OSM_ID_LITERAL.test(String.fromCharCode(code));
+}
+
+function underscoreStartsEscape(osmId: string, index: number): boolean {
+  if (OSM_ESCAPE_PREFIX.test(osmId.slice(index))) return true;
+  let cursor = index + 1;
+  if (osmId[cursor] !== 'x') return false;
+  cursor += 1;
+  const hexStart = cursor;
+  while (cursor < osmId.length && isLowerHexDigit(osmId[cursor] ?? '')) cursor += 1;
+  if (osmId[cursor] !== 'x') return false;
+  const next = osmId[cursor + 1];
+  if (next === undefined || OSM_ID_LITERAL.test(next)) return false;
+  return isCanonicalGeneratedEscape(osmId.slice(hexStart, cursor));
+}
+
+function encodeOsmIdBody(osmId: string): string {
+  let encoded = '';
+  for (let index = 0; index < osmId.length; index += 1) {
+    const char = osmId[index] ?? '';
+    if (char === '_' && underscoreStartsEscape(osmId, index)) {
+      encoded += '_x5fx_';
+      continue;
+    }
+    if (OSM_ID_LITERAL.test(char)) {
+      encoded += char;
+      continue;
+    }
+    encoded += `_x${char.charCodeAt(0).toString(16)}x_`;
+  }
+  return encoded;
+}
+
+function rejectIsolatedSurrogates(value: string): void {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code < 0xd800 || code > 0xdfff) continue;
+    const next = value.charCodeAt(index + 1);
+    if (code <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+      index += 1;
+      continue;
+    }
+    throw new Error('Identificativo OSM con surrogate Unicode isolata.');
+  }
+}
+
+/** Byte UTF-8 dei code point scalari. Una surrogate isolata non è UTF-8. */
+function utf8Bytes(value: string): number[] {
+  rejectIsolatedSurrogates(value);
+  const bytes: number[] = [];
+  for (const char of value) {
+    const point = char.codePointAt(0) ?? 0;
+    if (point < 0x80) bytes.push(point);
+    else if (point < 0x800) bytes.push(0xc0 | (point >> 6), 0x80 | (point & 0x3f));
+    else if (point < 0x10000) {
+      bytes.push(0xe0 | (point >> 12), 0x80 | ((point >> 6) & 0x3f), 0x80 | (point & 0x3f));
+    } else {
+      bytes.push(
+        0xf0 | (point >> 18),
+        0x80 | ((point >> 12) & 0x3f),
+        0x80 | ((point >> 6) & 0x3f),
+        0x80 | (point & 0x3f),
+      );
+    }
+  }
+  return bytes;
+}
+
+function rotateRight(value: number, shift: number): number {
+  return (value >>> shift) | (value << (32 - shift));
+}
+
+/** SHA-256 dei byte UTF-8. Non è una prova matematica di unicità. */
+function sha256Hex(bytes: readonly number[]): string {
+  const primes = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ];
+  const bitLength = bytes.length * 8;
+  const padded = [...bytes, 0x80];
+  while (padded.length % 64 !== 56) padded.push(0);
+  const high = Math.floor(bitLength / 0x100000000);
+  const low = bitLength >>> 0;
+  padded.push((high >>> 24) & 0xff, (high >>> 16) & 0xff, (high >>> 8) & 0xff, high & 0xff);
+  padded.push((low >>> 24) & 0xff, (low >>> 16) & 0xff, (low >>> 8) & 0xff, low & 0xff);
+  const state = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+  ];
+  const words = new Array<number>(64);
+  for (let offset = 0; offset < padded.length; offset += 64) {
+    for (let index = 0; index < 16; index += 1) {
+      const base = offset + index * 4;
+      words[index] =
+        ((padded[base] ?? 0) << 24) |
+        ((padded[base + 1] ?? 0) << 16) |
+        ((padded[base + 2] ?? 0) << 8) |
+        (padded[base + 3] ?? 0);
+    }
+    for (let index = 16; index < 64; index += 1) {
+      const s0 =
+        rotateRight(words[index - 15] ?? 0, 7) ^
+        rotateRight(words[index - 15] ?? 0, 18) ^
+        ((words[index - 15] ?? 0) >>> 3);
+      const s1 =
+        rotateRight(words[index - 2] ?? 0, 17) ^
+        rotateRight(words[index - 2] ?? 0, 19) ^
+        ((words[index - 2] ?? 0) >>> 10);
+      words[index] = ((words[index - 16] ?? 0) + s0 + (words[index - 7] ?? 0) + s1) | 0;
+    }
+    let a = state[0] ?? 0;
+    let b = state[1] ?? 0;
+    let c = state[2] ?? 0;
+    let d = state[3] ?? 0;
+    let e = state[4] ?? 0;
+    let f = state[5] ?? 0;
+    let g = state[6] ?? 0;
+    let h = state[7] ?? 0;
+    for (let index = 0; index < 64; index += 1) {
+      const sum1 = rotateRight(e, 6) ^ rotateRight(e, 11) ^ rotateRight(e, 25);
+      const choice = (e & f) ^ (~e & g);
+      const temp1 = (h + sum1 + choice + (primes[index] ?? 0) + (words[index] ?? 0)) | 0;
+      const sum0 = rotateRight(a, 2) ^ rotateRight(a, 13) ^ rotateRight(a, 22);
+      const majority = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (sum0 + majority) | 0;
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) | 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) | 0;
+    }
+    state[0] = ((state[0] ?? 0) + a) | 0;
+    state[1] = ((state[1] ?? 0) + b) | 0;
+    state[2] = ((state[2] ?? 0) + c) | 0;
+    state[3] = ((state[3] ?? 0) + d) | 0;
+    state[4] = ((state[4] ?? 0) + e) | 0;
+    state[5] = ((state[5] ?? 0) + f) | 0;
+    state[6] = ((state[6] ?? 0) + g) | 0;
+    state[7] = ((state[7] ?? 0) + h) | 0;
+  }
+  return state.map((word) => (word >>> 0).toString(16).padStart(8, '0')).join('');
+}
+
+export function buildPoiIdFromOsmId(osmId: string): string {
+  const encoded = encodeOsmIdBody(osmId);
   const id = `osm_${encoded}`;
   if (id.length <= 200) return id;
-  let hash = 0;
-  for (let i = 0; i < trimmed.length; i += 1) {
-    hash = (hash * 31 + trimmed.charCodeAt(i)) >>> 0;
-  }
-  return `osm_h_${hash.toString(16)}_${encoded.slice(0, 120)}`;
+  const digest = sha256Hex(utf8Bytes(osmId));
+  // Calcolato solo per questo valore. Non riscrive identificativi già persistiti.
+  return `osm_h_${digest}_${encoded.slice(0, 80)}`;
 }
 
 function assertFiniteStagingCoords(lat: number, lng: number, stagingId: string): void {
@@ -167,15 +392,25 @@ export type StagingPoiLightweight = {
 
 function describeStagingPoiLightweightRowIssue(value: unknown): string | null {
   if (!value || typeof value !== 'object') return 'expected an object';
-  if (!('id' in value) || typeof value.id !== 'string') return 'id must be a string';
+  if (!('id' in value) || typeof value.id !== 'string' || value.id.trim().length === 0) {
+    return 'id must be a non-empty string';
+  }
   if (
     !('city_id' in value) ||
     typeof value.city_id !== 'string' ||
     value.city_id.trim().length === 0
   )
     return 'city_id must be a non-empty string';
-  if (!('osm_id' in value) || typeof value.osm_id !== 'string') return 'osm_id must be a string';
-  if (!('name' in value) || typeof value.name !== 'string') return 'name must be a string';
+  if (
+    !('osm_id' in value) ||
+    typeof value.osm_id !== 'string' ||
+    value.osm_id.trim().length === 0
+  ) {
+    return 'osm_id must be a non-empty string';
+  }
+  if (!('name' in value) || typeof value.name !== 'string' || value.name.trim().length === 0) {
+    return 'name must be a non-empty string';
+  }
   if (
     !('raw_category' in value) ||
     (typeof value.raw_category !== 'string' && value.raw_category !== null)
@@ -183,16 +418,34 @@ function describeStagingPoiLightweightRowIssue(value: unknown): string | null {
     return 'raw_category must be a string or null';
   if (!('coords_lat' in value) || typeof value.coords_lat !== 'number')
     return 'coords_lat must be a finite number';
-  if (!Number.isFinite(value.coords_lat)) return 'coords_lat must be a finite number';
+  if (!Number.isFinite(value.coords_lat) || value.coords_lat < -90 || value.coords_lat > 90) {
+    return 'coords_lat must be a finite latitude';
+  }
   if (!('coords_lng' in value) || typeof value.coords_lng !== 'number')
     return 'coords_lng must be a finite number';
-  if (!Number.isFinite(value.coords_lng)) return 'coords_lng must be a finite number';
+  if (!Number.isFinite(value.coords_lng) || value.coords_lng < -180 || value.coords_lng > 180) {
+    return 'coords_lng must be a finite longitude';
+  }
   if (!('address' in value) || (typeof value.address !== 'string' && value.address !== null))
     return 'address must be a string or null';
-  if (!('ai_rating' in value) || (typeof value.ai_rating !== 'string' && value.ai_rating !== null))
-    return 'ai_rating must be a string or null';
-  if (!('processing_status' in value) || typeof value.processing_status !== 'string')
-    return 'processing_status must be a string';
+  if (
+    !('ai_rating' in value) ||
+    (value.ai_rating !== null &&
+      value.ai_rating !== 'high' &&
+      value.ai_rating !== 'medium' &&
+      value.ai_rating !== 'low')
+  ) {
+    return 'ai_rating must be high, medium, low or null';
+  }
+  if (
+    !('processing_status' in value) ||
+    (value.processing_status !== 'new' &&
+      value.processing_status !== 'ready' &&
+      value.processing_status !== 'imported' &&
+      value.processing_status !== 'discarded')
+  ) {
+    return 'processing_status must be new, ready, imported or discarded';
+  }
   if (
     !('created_at' in value) ||
     (typeof value.created_at !== 'string' && value.created_at !== null)
@@ -224,24 +477,52 @@ function parseStagingPoiLightweightRows(data: unknown): StagingPoiLightweight[] 
   });
 }
 
-export const getDistinctRawCategories = async (cityId: string): Promise<string[]> => {
-  const { data, error } = await supabase
-    .from('pois_staging')
-    .select('raw_category')
-    .eq('city_id', cityId);
-
-  if (error) {
-    throw new Error(`[Staging] getDistinctRawCategories failed: ${error.message}`);
+function stagingRowId(row: unknown): string {
+  if (!row || typeof row !== 'object' || !('id' in row)) {
+    throw new Error('[Staging] Paginazione interrotta: id assente.');
   }
-  if (!data) return [];
+  const id = row.id;
+  if (typeof id !== 'string' || id.length === 0) {
+    throw new Error('[Staging] Paginazione interrotta: id assente.');
+  }
+  return id;
+}
 
-  const uniqueCats = new Set<string>();
-  data.forEach((row) => {
-    if (row.raw_category) {
-      uniqueCats.add(row.raw_category);
-    }
+async function readStagingPages<T extends { id: string }>(
+  fetchPage: (afterId: string | null) => Promise<T[]>,
+): Promise<T[]> {
+  return readPagesUntilEmpty(fetchPage);
+}
+
+async function readCheckedPages(
+  fetchPage: (afterId: string | null) => Promise<unknown[]>,
+): Promise<unknown[]> {
+  const wrapped = await readPagesUntilEmpty(async (afterId) => {
+    const page = await fetchPage(afterId);
+    return page.map((row) => ({ id: stagingRowId(row), row }));
   });
+  return wrapped.map((item) => item.row);
+}
 
+export const getDistinctRawCategories = async (cityId: string): Promise<string[]> => {
+  const rows = await readStagingPages(async (afterId) => {
+    let query = supabase
+      .from('pois_staging')
+      .select('id, raw_category')
+      .eq('city_id', cityId)
+      .order('id', { ascending: true })
+      .limit(POSTGREST_MAX_ROWS);
+    if (afterId) query = query.gt('id', afterId);
+    const { data, error } = await query;
+    return stagingPage(data, error);
+  }).catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : 'unknown';
+    throw new Error(`[Staging] getDistinctRawCategories failed: ${message}`);
+  });
+  const uniqueCats = new Set<string>();
+  for (const row of rows) {
+    if (row.raw_category) uniqueCats.add(row.raw_category);
+  }
   return Array.from(uniqueCats).sort();
 };
 
@@ -298,113 +579,83 @@ export const getStagingPois = async ({
     throw error;
   }
 
-  return { data: parseStagingPoiLightweightRows(data), count: count || 0 };
-};
-
-export const getAllStagingPois = async ({
-  cityId,
-  status = 'all',
-  search = '',
-  aiRating = [],
-  rawCategories = [],
-}: Omit<StagingFilter, 'page' | 'pageSize'>): Promise<StagingPoiLightweight[]> => {
-  let query = supabase
-    .from('pois_staging')
-    .select(LIGHTWEIGHT_COLS) // USO COLONNE LEGGERE
-    .eq('city_id', cityId);
-
-  if (status !== 'all') {
-    query = query.eq('processing_status', status);
+  if (count === null) {
+    throw new Error('[Staging] getStagingPois: conteggio assente.');
   }
 
-  if (search) {
-    const escaped = escapePostgrestIlike(search);
+  return { data: parseStagingPoiLightweightRows(data), count };
+};
+
+function stagingFilteredQuery(
+  columns: string,
+  filters: Omit<StagingFilter, 'page' | 'pageSize' | 'sortBy' | 'sortDir'>,
+) {
+  let query = supabase.from('pois_staging').select(columns).eq('city_id', filters.cityId);
+  if (filters.status && filters.status !== 'all') {
+    query = query.eq('processing_status', filters.status);
+  }
+  if (filters.search) {
+    const escaped = escapePostgrestIlike(filters.search);
     query = query.or(`name.ilike.${escaped},address.ilike.${escaped}`);
   }
-
-  if (aiRating && aiRating.length > 0) {
-    query = query.in('ai_rating', aiRating);
+  if (filters.aiRating && filters.aiRating.length > 0) {
+    query = query.in('ai_rating', filters.aiRating);
   }
-
-  if (rawCategories && rawCategories.length > 0) {
-    query = query.in('raw_category', rawCategories);
+  if (filters.rawCategories && filters.rawCategories.length > 0) {
+    query = query.in('raw_category', filters.rawCategories);
   }
+  return query;
+}
 
-  const { data, error } = await query.order('created_at', { ascending: false });
-
-  if (error) {
-    throw new Error(`[Staging] getAllStagingPois failed: ${error.message}`);
-  }
-
-  return parseStagingPoiLightweightRows(data);
+export const getAllStagingPois = async (
+  filters: Omit<StagingFilter, 'page' | 'pageSize'>,
+): Promise<StagingPoiLightweight[]> => {
+  const rows = await readCheckedPages(async (afterId) => {
+    let page = stagingFilteredQuery(LIGHTWEIGHT_COLS, filters)
+      .order('id', { ascending: true })
+      .limit(POSTGREST_MAX_ROWS);
+    if (afterId) page = page.gt('id', afterId);
+    const { data, error } = await page;
+    if (error) throw new Error(error.message);
+    if (data === null) throw new Error('[Staging] Paginazione interrotta: risposta assente.');
+    return data;
+  });
+  const parsed = parseStagingPoiLightweightRows(rows);
+  parsed.sort((left, right) => {
+    const created = (right.created_at ?? '').localeCompare(left.created_at ?? '');
+    if (created !== 0) return created;
+    return left.id.localeCompare(right.id);
+  });
+  return parsed;
 };
 
-export const getAllStagingIds = async ({
-  cityId,
-  status = 'all',
-  search = '',
-  aiRating = [],
-  rawCategories = [],
-}: Omit<StagingFilter, 'page' | 'pageSize'>): Promise<string[]> => {
-  let queryBase = supabase.from('pois_staging').select('id').eq('city_id', cityId);
-
-  if (status !== 'all') {
-    queryBase = queryBase.eq('processing_status', status);
-  }
-
-  if (search) {
-    const escaped = escapePostgrestIlike(search);
-    queryBase = queryBase.or(`name.ilike.${escaped},address.ilike.${escaped}`);
-  }
-
-  if (aiRating && aiRating.length > 0) {
-    queryBase = queryBase.in('ai_rating', aiRating);
-  }
-
-  if (rawCategories && rawCategories.length > 0) {
-    queryBase = queryBase.in('raw_category', rawCategories);
-  }
-
-  const allIds: string[] = [];
-  let from = 0;
-  const PAGE_SIZE = 2000;
-  let hasMore = true;
-
-  while (hasMore) {
-    const { data, error } = await queryBase
+export const getAllStagingIds = async (
+  filters: Omit<StagingFilter, 'page' | 'pageSize'>,
+): Promise<string[]> => {
+  const rows = await readCheckedPages(async (afterId) => {
+    let page = stagingFilteredQuery('id', filters)
       .order('id', { ascending: true })
-      .range(from, from + PAGE_SIZE - 1);
-
-    if (error) {
-      console.error('Error fetching all staging IDs:', error);
-      throw new Error(`[Staging] Error fetching all staging IDs: ${error.message}`);
-    }
-
-    if (!data || data.length === 0) {
-      hasMore = false;
-    } else {
-      allIds.push(...data.map((r) => r.id));
-      if (data.length < PAGE_SIZE) {
-        hasMore = false;
-      } else {
-        from += PAGE_SIZE;
-      }
-    }
-  }
-
-  return allIds;
+      .limit(POSTGREST_MAX_ROWS);
+    if (afterId) page = page.gt('id', afterId);
+    const { data, error } = await page;
+    if (error) throw new Error(error.message);
+    if (data === null) throw new Error('[Staging] Paginazione interrotta: risposta assente.');
+    return data;
+  });
+  return rows.map((row) => stagingRowId(row));
 };
 
 // FIX: Chunked fetch per evitare errori "Bad Request" su URL troppo lunghi
 export const getStagingItemsByIds = async (ids: string[]): Promise<DatabasePoiStaging[]> => {
-  if (ids.length === 0) return [];
+  const unique = uniqueStagingIds(ids);
+  if (unique.length === 0) return [];
 
   const chunks: string[][] = [];
-  for (let i = 0; i < ids.length; i += STAGING_ITEMS_BY_IDS_CHUNK) {
-    chunks.push(ids.slice(i, i + STAGING_ITEMS_BY_IDS_CHUNK));
+  for (let i = 0; i < unique.length; i += STAGING_ITEMS_BY_IDS_CHUNK) {
+    chunks.push(unique.slice(i, i + STAGING_ITEMS_BY_IDS_CHUNK));
   }
 
-  let allData: DatabasePoiStaging[] = [];
+  const allData: DatabasePoiStaging[] = [];
 
   for (let i = 0; i < chunks.length; i += STAGING_ITEMS_BY_IDS_CONCURRENCY) {
     const batch = chunks.slice(i, i + STAGING_ITEMS_BY_IDS_CONCURRENCY);
@@ -416,17 +667,35 @@ export const getStagingItemsByIds = async (ids: string[]): Promise<DatabasePoiSt
       if (result.error) {
         throw new Error(`[Staging] getStagingItemsByIds chunk failed: ${result.error.message}`);
       }
-      if (result.data) {
-        allData = [...allData, ...result.data];
+      if (result.data === null) {
+        throw new Error('[Staging] getStagingItemsByIds chunk failed: risposta assente.');
       }
+      for (const row of result.data) allData.push(row);
     }
   }
 
   return allData;
 };
 
+const assertStagingIngestItem = (item: StagingIngestDTO): void => {
+  if (item.osm_id.length === 0 || item.osm_id !== item.osm_id.trim()) {
+    throw new Error('[Staging] osm_id non utilizzabile.');
+  }
+  if (item.name.trim().length === 0) {
+    throw new Error('[Staging] osm_id e name sono obbligatori.');
+  }
+  const latitude = item.coords_lat;
+  const longitude = item.coords_lng;
+  const latitudeOk = Number.isFinite(latitude) && latitude >= -90 && latitude <= 90;
+  const longitudeOk = Number.isFinite(longitude) && longitude >= -180 && longitude <= 180;
+  if (!latitudeOk || !longitudeOk) {
+    throw new Error('[Staging] Coordinate di ingestione fuori dai limiti geografici.');
+  }
+};
+
 export const saveStagingBatch = async (cityId: string, rawItems: StagingIngestDTO[]) => {
   if (rawItems.length === 0) return { processed: 0, error: null };
+  for (const item of rawItems) assertStagingIngestItem(item);
 
   const payload: DatabasePoiStagingInsert[] = rawItems.map((item) => ({
     city_id: cityId,
@@ -453,46 +722,63 @@ export const saveStagingBatch = async (cityId: string, rawItems: StagingIngestDT
   return { processed: rawItems.length, error: null };
 };
 
-/** Unico caller: importAutomationService (batch max 25 elementi per invocazione). */
+/**
+ * Gli aggiornamenti partono in gruppi di STAGING_ITEMS_BY_IDS_CONCURRENCY.
+ * Ogni aggiornamento del gruppo è atteso. Un errore viene rilevato prima del gruppo successivo.
+ */
 export const updateStagingAiRatings = async (results: RatedPoiResult[]) => {
   if (results.length === 0) return;
-  const updates = results.map((item) => {
-    const newStatus = item.rating === 'discard' ? 'discarded' : 'ready';
-    const dbRating = item.rating === 'discard' ? 'low' : item.rating;
-    return supabase
-      .from('pois_staging')
-      .update({
-        ai_rating: dbRating,
-        processing_status: newStatus,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', item.id);
-  });
-  const updateResults = await Promise.all(updates);
-  for (const updateResult of updateResults) {
-    if (updateResult.error) {
-      throw new Error(`[Staging] updateStagingAiRatings failed: ${updateResult.error.message}`);
+  for (let index = 0; index < results.length; index += STAGING_ITEMS_BY_IDS_CONCURRENCY) {
+    const batch = results.slice(index, index + STAGING_ITEMS_BY_IDS_CONCURRENCY);
+    const updateResults = await Promise.all(
+      batch.map((item) => {
+        const newStatus = item.rating === 'discard' ? 'discarded' : 'ready';
+        const dbRating = item.rating === 'discard' ? 'low' : item.rating;
+        return supabase
+          .from('pois_staging')
+          .update({
+            ai_rating: dbRating,
+            processing_status: newStatus,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', item.id);
+      }),
+    );
+    for (const updateResult of updateResults) {
+      if (updateResult.error) {
+        throw new Error(`[Staging] updateStagingAiRatings failed: ${updateResult.error.message}`);
+      }
     }
   }
 };
 
+/** I chunk già scritti restano scritti se un chunk successivo fallisce: non c'è una transazione unica. */
 export const updateStagingStatus = async (
   ids: string[],
   status: 'new' | 'ready' | 'imported' | 'discarded',
 ) => {
-  const { error } = await supabase
-    .from('pois_staging')
-    .update({
-      processing_status: status,
-      updated_at: new Date().toISOString(),
-    })
-    .in('id', ids);
-  if (error) throw error;
+  const unique = uniqueStagingIds(ids);
+  for (let index = 0; index < unique.length; index += STAGING_WRITE_CHUNK) {
+    const chunk = unique.slice(index, index + STAGING_WRITE_CHUNK);
+    const { error } = await supabase
+      .from('pois_staging')
+      .update({
+        processing_status: status,
+        updated_at: new Date().toISOString(),
+      })
+      .in('id', chunk);
+    if (error) throw error;
+  }
 };
 
+/** I chunk già cancellati restano cancellati se un chunk successivo fallisce: non c'è una transazione unica. */
 export const deleteStagingPois = async (ids: string[]) => {
-  const { error } = await supabase.from('pois_staging').delete().in('id', ids);
-  if (error) throw error;
+  const unique = uniqueStagingIds(ids);
+  for (let index = 0; index < unique.length; index += STAGING_WRITE_CHUNK) {
+    const chunk = unique.slice(index, index + STAGING_WRITE_CHUNK);
+    const { error } = await supabase.from('pois_staging').delete().in('id', chunk);
+    if (error) throw error;
+  }
 };
 
 export const clearCityStaging = async (cityId: string): Promise<number> => {
@@ -502,12 +788,18 @@ export const clearCityStaging = async (cityId: string): Promise<number> => {
     .eq('city_id', cityId);
 
   if (error) throw error;
-  return count || 0;
+  if (count === null) {
+    throw new Error('[Staging] clearCityStaging: conteggio assente.');
+  }
+  return count;
 };
 
 // --- GESTIONE ORFANI SICURA (TAGGING) ---
 
-// Marca gli item con il nome città (identificazione reclaim). city_id resta valorizzato (NOT NULL in DB).
+/**
+ * Tag manuale dello staging. deleteCity non lo chiama:
+ * delete_city_admin scrive orphan_city_tag nella stessa transazione della cancellazione.
+ */
 export const orphanCityStaging = async (cityId: string, cityName: string): Promise<void> => {
   const { error: tagError } = await supabase
     .from('pois_staging')
@@ -519,10 +811,40 @@ export const orphanCityStaging = async (cityId: string, cityName: string): Promi
 };
 
 /**
- * Reclaim staging tagged by orphanCityStaging (orphan_city_tag).
- * city_id resta NOT NULL: si riassegna newCityId alle righe con tag impostato.
- * Limite: omonimia di cityName può includere tag di città omonime diverse (debt preesistente).
+ * Reclaim staging tagged by delete_city_admin (orphan_city_tag = cities.name).
+ * Riassegna solo se tutte le righe con quel nome esatto appartengono a una sola città.
+ * Nomi identici su città diverse interrompono il recupero senza scrivere.
+ * Un solo city_id tra le righe trovate non dimostra che il nome sia unico tra tutte le città.
+ * I chiamanti passano il nome e la città di destinazione, non l'id della città cancellata.
+ * La lettura è completa per id crescente e si ferma solo su una pagina vuota.
+ * SELECT e UPDATE non sono una transazione: tra le due un'altra scrittura può cambiare le righe.
+ * L'UPDATE resta filtrato per city_id sorgente e tag esatto.
+ * Il conteggio restituito è quello dell'UPDATE, non il numero di righe lette prima.
+ * `pois_staging.city_id` nel contratto tipi è stringa obbligatoria.
+ * `.neq('city_id', destinazione)` esclude la destinazione e, in SQL, anche un NULL:
+ * questa query non alimenta il ramo `missing`, che resta sul controllo puro delle righe.
  */
+export function resolveReclaimSourceCity(
+  rows: readonly { city_id: string | null }[],
+):
+  | { status: 'empty' }
+  | { status: 'missing' }
+  | { status: 'ambiguous' }
+  | { status: 'unique'; cityId: string } {
+  const ids = new Set<string>();
+  let missing = false;
+  for (const row of rows) {
+    if (!row.city_id) missing = true;
+    else ids.add(row.city_id);
+  }
+  if (ids.size > 1 || (ids.size === 1 && missing)) return { status: 'ambiguous' };
+  if (missing) return { status: 'missing' };
+  if (ids.size === 0) return { status: 'empty' };
+  const cityId = [...ids][0];
+  if (!cityId) return { status: 'missing' };
+  return { status: 'unique', cityId };
+}
+
 export const reclaimStagingByCityName = async (
   cityName: string,
   newCityId: string,
@@ -531,44 +853,80 @@ export const reclaimStagingByCityName = async (
   const trimmedName = cityName.trim();
   if (!trimmedCityId || !trimmedName) return 0;
 
-  const escapedCityName = escapeLikePattern(trimmedName);
-  const { data, error } = await supabase
-    .from('pois_staging')
-    .update({
-      city_id: trimmedCityId,
-      orphan_city_tag: null,
-    })
-    .not('orphan_city_tag', 'is', null)
-    .ilike('orphan_city_tag', escapedCityName)
-    .neq('city_id', trimmedCityId)
-    .select('*');
-
-  if (error) {
-    throw new Error(`[Staging] Reclaiming staging failed: ${error.message}`);
+  const rows = await readStagingPages(async (afterId) => {
+    let query = supabase
+      .from('pois_staging')
+      .select('id, city_id')
+      .eq('orphan_city_tag', trimmedName)
+      .neq('city_id', trimmedCityId)
+      .order('id', { ascending: true })
+      .limit(POSTGREST_MAX_ROWS);
+    if (afterId) query = query.gt('id', afterId);
+    const { data, error } = await query;
+    return stagingPage(data, error);
+  }).catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : 'unknown';
+    throw new Error(`[Staging] Reclaiming staging failed: ${message}`);
+  });
+  const source = resolveReclaimSourceCity(rows);
+  if (source.status === 'empty') return 0;
+  if (source.status === 'ambiguous') {
+    throw new Error(
+      '[Staging] Reclaim ambiguo: lo stesso nome è il tag di più città. Nessuna riga è stata riassegnata.',
+    );
   }
-  return data ? data.length : 0;
+  if (source.status === 'missing') {
+    throw new Error('[Staging] Reclaiming staging failed: city_id sorgente assente.');
+  }
+  const updated = await supabase
+    .from('pois_staging')
+    .update(
+      {
+        city_id: trimmedCityId,
+        orphan_city_tag: null,
+      },
+      { count: 'exact' },
+    )
+    .eq('city_id', source.cityId)
+    .eq('orphan_city_tag', trimmedName)
+    .select('id');
+
+  if (updated.error) {
+    throw new Error(`[Staging] Reclaiming staging failed: ${updated.error.message}`);
+  }
+  if (updated.count === null) {
+    throw new Error('[Staging] Reclaiming staging failed: conteggio aggiornamento assente.');
+  }
+  return updated.count;
 };
 
 export const getStagingStats = async (cityId: string) => {
-  const { data: all, error } = await supabase
-    .from('pois_staging')
-    .select('processing_status')
-    .eq('city_id', cityId);
-
-  if (error) {
-    throw new Error(`[Staging] getStagingStats failed: ${error.message}`);
-  }
   const stats: Record<'new' | 'ready' | 'imported' | 'discarded', number> = {
     new: 0,
     ready: 0,
     imported: 0,
     discarded: 0,
   };
-  all?.forEach((row) => {
-    const status = row.processing_status as keyof typeof stats;
-    if (stats[status] !== undefined) {
-      stats[status]++;
-    }
+  const isCountedStatus = (status: string): status is 'new' | 'ready' | 'imported' | 'discarded' =>
+    status === 'new' || status === 'ready' || status === 'imported' || status === 'discarded';
+  await walkPagesUntilEmpty(
+    async (afterId) => {
+      let query = supabase
+        .from('pois_staging')
+        .select('id, processing_status')
+        .eq('city_id', cityId)
+        .order('id', { ascending: true })
+        .limit(POSTGREST_MAX_ROWS);
+      if (afterId) query = query.gt('id', afterId);
+      const { data, error } = await query;
+      return stagingPage(data, error);
+    },
+    (row) => {
+      if (isCountedStatus(row.processing_status)) stats[row.processing_status] += 1;
+    },
+  ).catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : 'unknown';
+    throw new Error(`[Staging] getStagingStats failed: ${message}`);
   });
   return stats;
 };
@@ -583,24 +941,97 @@ interface StagingComparisonItem {
   address: string | null;
 }
 
+function stagingCoordsAreComparable(lat: number, lng: number): boolean {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180
+  );
+}
+
+function stagingDistanceMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  if (!stagingCoordsAreComparable(lat1, lon1) || !stagingCoordsAreComparable(lat2, lon2)) {
+    return Number.POSITIVE_INFINITY;
+  }
+  const earthRadiusMeters = 6371000;
+  const latDelta = ((lat2 - lat1) * Math.PI) / 180;
+  const lonDelta = ((lon2 - lon1) * Math.PI) / 180;
+  const lat1Rad = (lat1 * Math.PI) / 180;
+  const lat2Rad = (lat2 * Math.PI) / 180;
+  const a =
+    Math.sin(latDelta / 2) * Math.sin(latDelta / 2) +
+    Math.cos(lat1Rad) * Math.cos(lat2Rad) * Math.sin(lonDelta / 2) * Math.sin(lonDelta / 2);
+  const distance = earthRadiusMeters * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Number.isFinite(distance) ? distance : Number.POSITIVE_INFINITY;
+}
+
+function stagingItemsAreDuplicates(
+  left: StagingComparisonItem,
+  right: StagingComparisonItem,
+): boolean {
+  if (left.osm_id.length > 0 && left.osm_id === right.osm_id) return true;
+  if (
+    stagingDistanceMeters(left.coords_lat, left.coords_lng, right.coords_lat, right.coords_lng) >=
+    20
+  ) {
+    return false;
+  }
+  return getSimilarity(left.name, right.name) > 0.8;
+}
+
+function stagingDataScore(item: StagingComparisonItem): number {
+  let score = 0;
+  if (item.address && item.address.length > 5) score += 2;
+  if (item.raw_category && item.raw_category !== 'unknown') score += 1;
+  if (item.name && item.name.length > 3) score += 1;
+  return score;
+}
+
+/**
+ * Tiene il record di qualità maggiore. A parità di punteggio vince l'id minore.
+ * Un elemento è duplicato solo di un record tenuto: la vicinanza non è transitiva.
+ */
+export function stagingDuplicateIds(items: readonly StagingComparisonItem[]): string[] {
+  const ranked = [...items].sort((left, right) => {
+    const scoreDiff = stagingDataScore(right) - stagingDataScore(left);
+    if (scoreDiff !== 0) return scoreDiff;
+    return left.id.localeCompare(right.id);
+  });
+  const kept: StagingComparisonItem[] = [];
+  const losers: string[] = [];
+  for (const item of ranked) {
+    if (kept.some((winner) => stagingItemsAreDuplicates(winner, item))) losers.push(item.id);
+    else kept.push(item);
+  }
+  return losers;
+}
+
 // --- ALGORITMO DI DEDUPLICA (SMART) ---
 export const deduplicateStagingData = async (cityId: string): Promise<number> => {
   try {
     // 1. Scarica tutti i dati staging della città (solo colonne per confronto)
-    const { data, error } = await supabase
-      .from('pois_staging')
-      .select('id, osm_id, name, coords_lat, coords_lng, raw_category, address')
-      .eq('city_id', cityId);
+    const data = await readStagingPages(async (afterId) => {
+      let query = supabase
+        .from('pois_staging')
+        .select('id, osm_id, name, coords_lat, coords_lng, raw_category, address')
+        .eq('city_id', cityId)
+        .order('id', { ascending: true })
+        .limit(POSTGREST_MAX_ROWS);
+      if (afterId) query = query.gt('id', afterId);
+      const { data: page, error } = await query;
+      return stagingPage(page, error);
+    }).catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : 'unknown';
+      throw new Error(`[Staging] Failed to load data for deduplication: ${message}`);
+    });
 
-    if (error) {
-      throw new Error(`[Staging] Failed to load data for deduplication: ${error.message}`);
-    }
-
-    if (!data || data.length === 0) {
+    if (data.length === 0) {
       return 0;
     }
 
-    // Mappatura esplicita e semanticamente sicura (evita typing trust-based su select)
     const allItems: StagingComparisonItem[] = data.map((row) => ({
       id: row.id,
       osm_id: row.osm_id,
@@ -611,65 +1042,9 @@ export const deduplicateStagingData = async (cityId: string): Promise<number> =>
       address: row.address,
     }));
 
-    const toDeleteIds = new Set<string>();
-    const processedIds = new Set<string>();
-
-    // Algoritmo deterministico per calcolare la "Ricchezza Dati" (Data Quality Score)
-    const getDataScore = (item: StagingComparisonItem): number => {
-      let score = 0;
-      if (item.address && item.address.length > 5) score += 2;
-      if (item.raw_category && item.raw_category !== 'unknown') score += 1;
-      if (item.name && item.name.length > 3) score += 1;
-      return score;
-    };
-
-    // 2. Loop di confronto O(N^2) ottimizzato
-    for (let i = 0; i < allItems.length; i++) {
-      const current = allItems[i];
-
-      if (toDeleteIds.has(current.id) || processedIds.has(current.id)) continue;
-      processedIds.add(current.id);
-
-      // Trova duplicati di questo item
-      const duplicates = allItems.filter((other, j) => {
-        if (i === j) return false;
-        if (toDeleteIds.has(other.id)) return false;
-
-        // Criterio 1: Stesso OSM ID (Hard Duplicate)
-        if (current.osm_id && other.osm_id && current.osm_id === other.osm_id) return true;
-
-        // Criterio 2: Vicinanza (< 20 metri) + Nome Simile (> 80%)
-        const dist =
-          calculateDistance(
-            current.coords_lat,
-            current.coords_lng,
-            other.coords_lat,
-            other.coords_lng,
-          ) * 1000; // metri
-        if (dist < 20) {
-          const similarity = getSimilarity(current.name, other.name);
-          return similarity > 0.8;
-        }
-        return false;
-      });
-
-      if (duplicates.length > 0) {
-        // Abbiamo un gruppo di duplicati. Troviamo il "Vincitore"
-        const group = [current, ...duplicates];
-
-        group.sort((a, b) => {
-          const scoreDiff = getDataScore(b) - getDataScore(a);
-          if (scoreDiff !== 0) return scoreDiff;
-          return a.id.localeCompare(b.id);
-        });
-
-        // Il primo è il vincitore, gli altri si cancellano
-
-        for (let k = 1; k < group.length; k++) {
-          toDeleteIds.add(group[k].id);
-        }
-      }
-    }
+    // Confronto quadratico sull'intero insieme già letto: il costo cresce con il quadrato delle righe.
+    // La lettura resta completa prima di ogni DELETE. L'ottimizzazione generale resta fuori da questa correzione.
+    const toDeleteIds = new Set(stagingDuplicateIds(allItems));
 
     // 3. Esegui cancellazione massiva
     if (toDeleteIds.size > 0) {
@@ -839,18 +1214,6 @@ export const promoteToLive = async (
   } catch (e) {
     console.error(`Failed to promote item ${stagingItem.name}:`, e);
     return false;
-  }
-
-  try {
-    const { schedulePoiRealImageDiscovery } = await import('./poi/poiRealImageDiscoveryService');
-    schedulePoiRealImageDiscovery(poiId, cityId, 'mass_import', cityName);
-  } catch (postPromoteErr: unknown) {
-    const detail =
-      postPromoteErr instanceof Error ? postPromoteErr.message : String(postPromoteErr);
-    console.error(
-      `[Staging] Post-promote image discovery scheduling failed for staging ${stagingItem.id} / poi ${poiId}: ${detail}`,
-      postPromoteErr,
-    );
   }
 
   return true;

@@ -113,13 +113,13 @@ async function loadPoiAssignmentRowsBatch(
   return (data ?? []).filter(isAssignmentRow);
 }
 
-function buildCandidatesForPoi(
-  poi: PointOfInterest,
+function buildCandidatesForPoi<T extends PointOfInterest>(
+  poi: T,
   rows: AssignmentRow[],
   assets: Awaited<ReturnType<typeof fetchMediaAssetsByIds>>,
   wikimediaPublicEnabled: boolean,
   categoryPlaceholders: Record<string, string> | null | undefined,
-): PointOfInterest {
+): T {
   const candidates: PoiImageAssignmentCandidate[] = [];
   for (const row of rows) {
     if (row.entity_id !== poi.id || row.city_id !== poi.cityId) continue;
@@ -161,13 +161,13 @@ function buildCandidatesForPoi(
 }
 
 /** INT-01b — applica cascata D-22 ai POI (sostituisce cutover primary-only). */
-export async function applyPoiD22PublicDisplayImages(
-  pois: PointOfInterest[],
+export async function applyPoiD22PublicDisplayImages<T extends PointOfInterest>(
+  pois: T[],
   options?: { categoryPlaceholders?: Record<string, string> | null },
-): Promise<PointOfInterest[]> {
+): Promise<T[]> {
   if (pois.length === 0) return pois;
 
-  const byCity = new Map<string, PointOfInterest[]>();
+  const byCity = new Map<string, T[]>();
   const failClosedPoiIds = new Set<string>();
   for (const poi of pois) {
     const poiId = poi.id?.trim() ?? '';
@@ -181,7 +181,7 @@ export async function applyPoiD22PublicDisplayImages(
     byCity.set(cityId, bucket);
   }
 
-  const resultById = new Map<string, PointOfInterest>();
+  const resultById = new Map<string, T>();
 
   for (const poiId of failClosedPoiIds) {
     const poi = pois.find((p) => p.id === poiId);

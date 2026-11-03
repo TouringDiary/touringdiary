@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto';
 import { Router } from 'express';
+import { isAuthServiceUnavailable } from '../auth/tdAdmin';
+import { isSafeStoragePath } from '../http/storagePath';
 import { supabaseAdmin } from '../supabaseAdmin';
 
 const router = Router();
 const EVIDENCE_BUCKET = 'report-evidence';
 const ALLOWED_SOURCE_BUCKETS = ['public-media', 'community-photos'] as const;
 const MAX_EVIDENCE_BYTES = 15 * 1024 * 1024;
-const ALLOWED_IMAGE_MIME = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
-
 type ContentReportEvidenceRow = {
   id: string;
   reporter_user_id: string | null;
@@ -21,20 +21,86 @@ type ContentReportEvidenceRow = {
   snapshot_image_url: string | null;
 };
 
-function parseStoragePathFromPublicUrl(url: string, bucket: string): string | null {
-  const marker = `/object/public/${bucket}/`;
-  const idx = url.indexOf(marker);
-  if (idx === -1) return null;
-  const path = decodeURIComponent(url.slice(idx + marker.length).split('?')[0] ?? '');
-  return path.length > 0 ? path : null;
+export function publicStorageObjectPath(
+  url: string,
+  bucket: string,
+  expectedOrigin: string,
+): string | null {
+  let parsed: URL;
+  let origin: URL;
+  try {
+    parsed = new URL(url);
+    origin = new URL(expectedOrigin);
+  } catch {
+    return null;
+  }
+  if (parsed.username || parsed.password || parsed.origin !== origin.origin) return null;
+  const prefix = `/storage/v1/object/public/${bucket}/`;
+  if (!parsed.pathname.startsWith(prefix)) return null;
+  let path: string;
+  try {
+    path = decodeURIComponent(parsed.pathname.slice(prefix.length));
+  } catch {
+    return null;
+  }
+  return isSafeStoragePath(path) ? path : null;
+}
+
+function configuredOrigin(): string | null {
+  const raw = process.env.VITE_SUPABASE_URL;
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  try {
+    return new URL(raw.trim()).origin;
+  } catch {
+    return null;
+  }
 }
 
 function parsePublicMediaPathFromUrl(url: string): string | null {
-  return parseStoragePathFromPublicUrl(url, 'public-media');
+  const origin = configuredOrigin();
+  if (!origin) return null;
+  return publicStorageObjectPath(url, 'public-media', origin);
 }
 
 function parseCommunityPhotosPathFromUrl(url: string): string | null {
-  return parseStoragePathFromPublicUrl(url, 'community-photos');
+  const origin = configuredOrigin();
+  if (!origin) return null;
+  return publicStorageObjectPath(url, 'community-photos', origin);
+}
+
+function readReport(value: unknown): ContentReportEvidenceRow | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const row = Object.fromEntries(Object.entries(value));
+  const id = row.id;
+  const reporter = row.reporter_user_id;
+  const kind = row.report_kind;
+  const entityType = row.entity_type;
+  const entityId = row.entity_id;
+  if (typeof id !== 'string' || typeof kind !== 'string') return null;
+  if (typeof entityType !== 'string' || typeof entityId !== 'string') return null;
+  if (reporter !== null && typeof reporter !== 'string') return null;
+  const storagePath = row.evidence_storage_path;
+  const hash = row.evidence_content_hash;
+  const bucket = row.snapshot_storage_bucket;
+  const snapshotPath = row.snapshot_storage_path;
+  const imageUrl = row.snapshot_image_url;
+  if (storagePath !== null && typeof storagePath !== 'string') return null;
+  if (hash !== null && typeof hash !== 'string') return null;
+  if (bucket !== null && typeof bucket !== 'string') return null;
+  if (snapshotPath !== null && typeof snapshotPath !== 'string') return null;
+  if (imageUrl !== null && typeof imageUrl !== 'string') return null;
+  return {
+    id,
+    reporter_user_id: typeof reporter === 'string' ? reporter : null,
+    report_kind: kind,
+    entity_type: entityType,
+    entity_id: entityId,
+    evidence_storage_path: typeof storagePath === 'string' ? storagePath : null,
+    evidence_content_hash: typeof hash === 'string' ? hash : null,
+    snapshot_storage_bucket: typeof bucket === 'string' ? bucket : null,
+    snapshot_storage_path: typeof snapshotPath === 'string' ? snapshotPath : null,
+    snapshot_image_url: typeof imageUrl === 'string' ? imageUrl : null,
+  };
 }
 
 function resolveSnapshotSource(report: ContentReportEvidenceRow): {
@@ -44,7 +110,12 @@ function resolveSnapshotSource(report: ContentReportEvidenceRow): {
   const bucket = report.snapshot_storage_bucket?.trim();
   const storagePath = report.snapshot_storage_path?.trim();
 
-  if (bucket && storagePath && (ALLOWED_SOURCE_BUCKETS as readonly string[]).includes(bucket)) {
+  if (
+    bucket &&
+    storagePath &&
+    (ALLOWED_SOURCE_BUCKETS as readonly string[]).includes(bucket) &&
+    isSafeStoragePath(storagePath)
+  ) {
     return { bucket, path: storagePath };
   }
 
@@ -61,11 +132,6 @@ function resolveSnapshotSource(report: ContentReportEvidenceRow): {
   }
 
   return null;
-}
-
-function isImageContentType(contentType: string): boolean {
-  const normalized = contentType.split(';')[0]?.trim().toLowerCase() ?? '';
-  return ALLOWED_IMAGE_MIME.has(normalized);
 }
 
 type AllowedImageFormat = 'jpeg' | 'png' | 'webp' | 'gif';
@@ -121,13 +187,113 @@ function extensionForFormat(format: AllowedImageFormat): string {
   return format === 'jpeg' ? 'jpg' : format;
 }
 
-function isStorageObjectAlreadyExistsError(message: string): boolean {
-  const normalized = message.toLowerCase();
-  return (
-    normalized.includes('already exists') ||
-    normalized.includes('resource already exists') ||
-    normalized.includes('duplicate')
-  );
+const EVIDENCE_EXTENSIONS = new Set<string>([
+  extensionForFormat('jpeg'),
+  extensionForFormat('png'),
+  extensionForFormat('webp'),
+  extensionForFormat('gif'),
+]);
+
+function isSafeSegment(value: string): boolean {
+  return isSafeStoragePath(value) && !value.includes('/');
+}
+
+function isCanonicalEvidencePath(
+  entityType: string,
+  entityId: string,
+  reportId: string,
+  stored: string,
+): boolean {
+  const prefix = `${entityType}/${entityId}/${reportId}.`;
+  if (!stored.startsWith(prefix)) return false;
+  return EVIDENCE_EXTENSIONS.has(stored.slice(prefix.length));
+}
+
+async function cancelObjectRead(
+  activeReader: ReadableStreamDefaultReader<Uint8Array> | null,
+  body: ReadableStream<Uint8Array> | null,
+): Promise<void> {
+  try {
+    if (activeReader) await activeReader.cancel();
+    else await body?.cancel();
+  } catch {
+    // La cancellazione non deve sostituire l'esito già deciso.
+  }
+}
+
+async function readBoundedObject(
+  bucket: string,
+  objectPath: string,
+): Promise<{ bytes: Buffer; contentType: string } | 'too-large' | 'unavailable' | 'empty'> {
+  const base = process.env.VITE_SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const allowedBuckets = new Set<string>([EVIDENCE_BUCKET, ...ALLOWED_SOURCE_BUCKETS]);
+  if (!base || !key || !allowedBuckets.has(bucket) || !isSafeStoragePath(objectPath)) {
+    return 'unavailable';
+  }
+  let origin: string;
+  try {
+    origin = new URL(base).origin;
+  } catch {
+    return 'unavailable';
+  }
+  const encoded = objectPath
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  let response: globalThis.Response | null = null;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  try {
+    response = await fetch(`${origin}/storage/v1/object/${bucket}/${encoded}`, {
+      headers: { Authorization: `Bearer ${key}`, apikey: key },
+      redirect: 'error',
+      signal: controller.signal,
+    });
+    if (!response.ok || !response.body) {
+      await cancelObjectRead(null, response.body);
+      return 'unavailable';
+    }
+    const declared = Number(response.headers.get('content-length'));
+    if (Number.isFinite(declared) && declared > MAX_EVIDENCE_BYTES) {
+      await cancelObjectRead(null, response.body);
+      return 'too-large';
+    }
+    reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_EVIDENCE_BYTES) {
+        await cancelObjectRead(reader, null);
+        reader = null;
+        return 'too-large';
+      }
+      chunks.push(value);
+    }
+    reader = null;
+    if (total === 0) return 'empty';
+    return {
+      bytes: Buffer.concat(chunks),
+      contentType: response.headers.get('content-type') ?? '',
+    };
+  } catch {
+    await cancelObjectRead(reader, reader ? null : (response?.body ?? null));
+    return 'unavailable';
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function isStorageObjectAlreadyExistsError(error: {
+  status?: number;
+  statusCode?: string;
+}): boolean {
+  if (typeof error.status === 'number' && error.status !== 409) return false;
+  return error.status === 409 || error.statusCode === '409';
 }
 
 router.post('/capture-evidence', async (req, res) => {
@@ -141,16 +307,33 @@ router.post('/capture-evidence', async (req, res) => {
       return res.status(401).json({ success: false, error: 'Autenticazione richiesta.' });
     }
     const token = authHeader.slice('Bearer '.length);
+    let authResult: Awaited<ReturnType<typeof supabaseAdmin.auth.getUser>>;
+    try {
+      authResult = await supabaseAdmin.auth.getUser(token);
+    } catch {
+      return res
+        .status(503)
+        .json({ success: false, error: 'Autenticazione temporaneamente non disponibile.' });
+    }
     const {
       data: { user },
       error: authError,
-    } = await supabaseAdmin.auth.getUser(token);
+    } = authResult;
+    if (authError && isAuthServiceUnavailable(authError)) {
+      return res
+        .status(503)
+        .json({ success: false, error: 'Autenticazione temporaneamente non disponibile.' });
+    }
     if (authError || !user) {
       return res.status(401).json({ success: false, error: 'Sessione non valida.' });
     }
 
-    const { reportId } = req.body as { reportId?: string };
-    if (!reportId) {
+    const body: unknown = req.body;
+    const reportId =
+      typeof body === 'object' && body !== null && !Array.isArray(body)
+        ? Object.entries(body).find(([key]) => key === 'reportId')?.[1]
+        : undefined;
+    if (typeof reportId !== 'string' || !isSafeSegment(reportId)) {
       return res.status(400).json({ success: false, error: 'reportId obbligatorio.' });
     }
 
@@ -163,13 +346,17 @@ router.post('/capture-evidence', async (req, res) => {
       .maybeSingle();
 
     if (reportError) {
-      return res.status(500).json({ success: false, error: reportError.message });
+      console.error('[Reports] lettura segnalazione non riuscita');
+      return res.status(500).json({ success: false, error: 'Lettura segnalazione non riuscita.' });
     }
     if (!report) {
       return res.status(404).json({ success: false, error: 'Segnalazione non trovata.' });
     }
 
-    const typedReport = report as ContentReportEvidenceRow;
+    const typedReport = readReport(report);
+    if (!typedReport) {
+      return res.status(422).json({ success: false, error: 'Segnalazione non utilizzabile.' });
+    }
 
     if (typedReport.reporter_user_id !== user.id) {
       return res.status(403).json({
@@ -186,9 +373,60 @@ router.post('/capture-evidence', async (req, res) => {
     }
 
     if (typedReport.evidence_storage_path) {
+      if (!isSafeStoragePath(typedReport.evidence_storage_path)) {
+        return res.status(422).json({
+          success: false,
+          error: 'Percorso di evidenza non utilizzabile.',
+        });
+      }
+      if (
+        !isSafeSegment(typedReport.entity_type) ||
+        !isSafeSegment(typedReport.entity_id) ||
+        !isCanonicalEvidencePath(
+          typedReport.entity_type,
+          typedReport.entity_id,
+          reportId,
+          typedReport.evidence_storage_path,
+        )
+      ) {
+        return res.status(409).json({
+          success: false,
+          error: 'Evidenza registrata ma non verificabile.',
+        });
+      }
+      const storedHash = typedReport.evidence_content_hash?.toLowerCase() ?? '';
+      const existingDownload = await readBoundedObject(
+        EVIDENCE_BUCKET,
+        typedReport.evidence_storage_path,
+      );
+      if (
+        !/^[a-f0-9]{64}$/.test(storedHash) ||
+        existingDownload === 'too-large' ||
+        existingDownload === 'empty' ||
+        existingDownload === 'unavailable'
+      ) {
+        return res.status(409).json({
+          success: false,
+          error: 'Evidenza registrata ma non verificabile.',
+        });
+      }
+      const existingHash = createHash('sha256').update(existingDownload.bytes).digest('hex');
+      if (existingHash !== storedHash) {
+        return res.status(409).json({
+          success: false,
+          error: 'Evidenza già registrata con contenuto diverso — immutabile.',
+        });
+      }
       return res.json({
         success: true,
         data: { ok: true, report_id: reportId, idempotent: true },
+      });
+    }
+
+    if (!isSafeSegment(typedReport.entity_type) || !isSafeSegment(typedReport.entity_id)) {
+      return res.status(422).json({
+        success: false,
+        error: 'Identificativo della segnalazione non utilizzabile per il percorso di evidenza.',
       });
     }
 
@@ -201,26 +439,20 @@ router.post('/capture-evidence', async (req, res) => {
       });
     }
 
-    const { data: fileData, error: downloadError } = await supabaseAdmin.storage
-      .from(source.bucket)
-      .download(source.path);
-
-    if (downloadError || !fileData) {
-      return res.status(502).json({
-        success: false,
-        error: downloadError?.message ?? 'Download immagine sorgente fallito.',
-      });
-    }
-
-    const buffer = Buffer.from(await fileData.arrayBuffer());
-    if (buffer.length === 0) {
-      return res.status(422).json({ success: false, error: 'File immagine vuoto.' });
-    }
-    if (buffer.length > MAX_EVIDENCE_BYTES) {
+    const downloaded = await readBoundedObject(source.bucket, source.path);
+    if (downloaded === 'too-large') {
       return res
         .status(413)
         .json({ success: false, error: 'Immagine troppo grande per evidenza.' });
     }
+    if (downloaded === 'empty') {
+      return res.status(422).json({ success: false, error: 'File immagine vuoto.' });
+    }
+    if (downloaded === 'unavailable') {
+      return res.status(502).json({ success: false, error: 'Download immagine sorgente fallito.' });
+    }
+
+    const buffer = downloaded.bytes;
 
     const detectedFormat = detectImageFormat(buffer);
     if (!detectedFormat) {
@@ -231,8 +463,8 @@ router.post('/capture-evidence', async (req, res) => {
     }
 
     const contentType = contentTypeForFormat(detectedFormat);
-    const metadataType = fileData.type?.split(';')[0]?.trim().toLowerCase() ?? '';
-    if (metadataType && !isImageContentType(metadataType)) {
+    const metadataType = downloaded.contentType.split(';')[0]?.trim().toLowerCase() ?? '';
+    if (metadataType && metadataType !== contentType) {
       return res.status(422).json({ success: false, error: 'Contenuto non valido come immagine.' });
     }
 
@@ -244,22 +476,24 @@ router.post('/capture-evidence', async (req, res) => {
       .upload(evidencePath, buffer, { contentType, upsert: false });
 
     if (uploadError) {
-      if (!isStorageObjectAlreadyExistsError(uploadError.message)) {
-        return res.status(500).json({ success: false, error: uploadError.message });
+      if (!isStorageObjectAlreadyExistsError(uploadError)) {
+        console.error('[Reports] upload evidenza non riuscito');
+        return res.status(500).json({ success: false, error: 'Upload evidenza non riuscito.' });
       }
 
-      const { data: existingData, error: existingDownloadError } = await supabaseAdmin.storage
-        .from(EVIDENCE_BUCKET)
-        .download(evidencePath);
-
-      if (existingDownloadError || !existingData) {
+      const existingDownload = await readBoundedObject(EVIDENCE_BUCKET, evidencePath);
+      if (
+        existingDownload === 'too-large' ||
+        existingDownload === 'empty' ||
+        existingDownload === 'unavailable'
+      ) {
         return res.status(500).json({
           success: false,
           error: 'Evidenza già presente ma non verificabile.',
         });
       }
 
-      const existingBuffer = Buffer.from(await existingData.arrayBuffer());
+      const existingBuffer = existingDownload.bytes;
       const existingHash = createHash('sha256').update(existingBuffer).digest('hex');
       if (existingHash !== hash) {
         return res.status(409).json({
@@ -276,14 +510,16 @@ router.post('/capture-evidence', async (req, res) => {
       p_content_hash: hash,
     });
     if (rpcError) {
-      return res.status(500).json({ success: false, error: rpcError.message });
+      console.error('[Reports] registrazione evidenza non riuscita');
+      return res
+        .status(500)
+        .json({ success: false, error: 'Registrazione evidenza non riuscita.' });
     }
 
     return res.json({ success: true, data });
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error);
-    console.error('[Reports] capture-evidence error:', message);
-    return res.status(500).json({ success: false, error: message });
+  } catch {
+    console.error('[Reports] capture-evidence error');
+    return res.status(500).json({ success: false, error: 'Cattura evidenza non riuscita.' });
   }
 });
 

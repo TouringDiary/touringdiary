@@ -1,19 +1,27 @@
 import { Bed, Landmark, MapPin, Music, Scan, ShoppingBag, Sun, Utensils } from 'lucide-react';
 import { getCachedSetting, SETTINGS_KEYS } from '../services/settingsService';
 import type { PoiCategory, PointOfInterest } from '../types/index';
+import { CITY_SERVICE_TYPE_VALUES, type CityServiceType } from '../types/models/City';
+import { formatCivilDate } from './civilDate';
 
 // NEW: Utility per correggere casing (es. tRECASE -> Trecase)
 export const toTitleCase = (str: string) => {
   if (!str) return '';
-  return str.replace(
-    /\w\S*/g,
-    (text) => text.charAt(0).toUpperCase() + text.substring(1).toLowerCase(),
-  );
+  return str.replace(/\p{L}[\p{L}\p{M}]*/gu, (text) => {
+    const first = text.charAt(0).toLocaleUpperCase('it-IT');
+    return first + text.slice(1).toLocaleLowerCase('it-IT');
+  });
 };
 
 export const formatDate = (dateString?: string) => {
   if (!dateString) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dateString)) {
+    const civil = parseLocalCalendarDate(dateString);
+    if (!civil) return '';
+    return new Intl.DateTimeFormat('it-IT', { day: 'numeric', month: 'short' }).format(civil);
+  }
   const date = new Date(dateString);
+  if (Number.isNaN(date.getTime())) return '';
   return new Intl.DateTimeFormat('it-IT', { day: 'numeric', month: 'short' }).format(date);
 };
 
@@ -86,6 +94,7 @@ export const countInclusiveLocalDays = (start: string, end: string): number =>
  * Returns null if the input is not a valid local calendar date.
  */
 export const addLocalCalendarDays = (dateStr: string, deltaDays: number): string | null => {
+  if (!Number.isFinite(deltaDays) || !Number.isInteger(deltaDays)) return null;
   const date = parseLocalCalendarDate(dateStr);
   if (!date) return null;
   date.setDate(date.getDate() + deltaDays);
@@ -115,9 +124,19 @@ export const openMap = (lat: number, lng: number, name?: string, address?: strin
     lng <= 180 &&
     !(lat === 0 && lng === 0);
 
-  if (!hasUsableCoords) return;
-
-  const query = name && address ? `${name}, ${address}` : `${lat},${lng}`;
+  const trimmedName = name?.trim() ?? '';
+  const trimmedAddress = address?.trim() ?? '';
+  let query: string;
+  if (hasUsableCoords) {
+    query =
+      trimmedName && trimmedAddress
+        ? `${trimmedName}, ${trimmedAddress}`
+        : trimmedAddress || `${lat},${lng}`;
+  } else if (trimmedAddress) {
+    query = trimmedName ? `${trimmedName}, ${trimmedAddress}` : trimmedAddress;
+  } else {
+    return;
+  }
   const url = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
 
   window.open(url, '_blank', 'noopener,noreferrer');
@@ -381,8 +400,7 @@ export const getPoiColorStyle = (category: string) => {
 };
 
 export const isPoiNew = (poi: PointOfInterest): boolean => {
-  const today = new Date().toISOString().split('T')[0];
-  if (poi.showcaseExpiry) return poi.showcaseExpiry >= today;
+  if (poi.showcaseExpiry) return poi.showcaseExpiry >= formatCivilDate(new Date());
   if (poi.category === 'discovery') return true;
   if (poi.dateAdded) {
     const added = new Date(poi.dateAdded);
@@ -452,6 +470,13 @@ const compressImageGeneric = (file: File, maxWidth: number, quality: number): Pr
 export const compressImage = (file: File) => compressImageGeneric(file, 1024, 0.7);
 export const compressImageHighQuality = (file: File) => compressImageGeneric(file, 1920, 0.9);
 
+export const canonicalCityServiceType = (value: string): CityServiceType => {
+  for (const candidate of CITY_SERVICE_TYPE_VALUES) {
+    if (candidate === value) return candidate;
+  }
+  return 'other';
+};
+
 export const getSafeServiceType = (rawType: string): string => {
   const t = rawType ? rawType.toLowerCase().trim() : 'other';
   const validTypes = [
@@ -497,6 +522,14 @@ export const getSafeServiceType = (rawType: string): string => {
     return 'bus';
   // Parking before taxi: "parcheggio" must not match the taxi fuzzy branch.
   if (t.includes('parcheg') || t.includes('parking')) return 'parking';
+  // Police before the taxi "car" token: "carabinieri" contains "car".
+  if (
+    t.includes('polizia') ||
+    t.includes('carabinieri') ||
+    t.includes('vigili') ||
+    t.includes('questura')
+  )
+    return 'police';
   if (
     t.includes('taxi') ||
     t.includes('ncc') ||
@@ -522,13 +555,6 @@ export const getSafeServiceType = (rawType: string): string => {
   )
     return 'hospital';
   if (t.includes('farmacia') || t.includes('parafarmacia')) return 'pharmacy';
-  if (
-    t.includes('polizia') ||
-    t.includes('carabinieri') ||
-    t.includes('vigili') ||
-    t.includes('questura')
-  )
-    return 'police';
   if (t.includes('pompieri') || t.includes('fuoco')) return 'fire';
   if (t.includes('emergenza') || t.includes('soccorso')) return 'emergency';
   if (t.includes('post')) return 'post';

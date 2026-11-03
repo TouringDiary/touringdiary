@@ -10,15 +10,17 @@ import {
   Zap,
 } from 'lucide-react';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { CloseButton } from '@/components/ui/controls/CloseButton';
 import { Z_MODAL, Z_OVERLAY } from '@/constants/zIndex';
 import { BusinessProvider, useBusinessContext } from '@/context/BusinessContext';
 import { useModal } from '@/context/ModalContext';
+import { REFERRAL_PROGRAM_DISABLED_MESSAGE } from '@/domain/referral/referralProgram';
 import { useMobileCompact } from '@/hooks/ui/useMobileCompact';
 import { type DashboardTab, URL_TO_INTERNAL_TAB, useAppRouter } from '@/hooks/useAppRouter';
+import { useReferralProgramEnabled } from '@/hooks/useReferralProgramEnabled';
 import { useUserDashboardData } from '../../hooks/useUserDashboardData';
 import { getCurrentLevel, getNextLevelProgress } from '../../services/gamificationService';
 import type { CitySummary, Reward, User as UserType } from '../../types/index';
@@ -74,6 +76,7 @@ const UserDashboardContent = ({
   const location = useLocation();
   const navigate = useNavigate();
   const router = useAppRouter();
+  const referralEnabled = useReferralProgramEnabled();
   const { activeBusinessId, activeBusiness, userBusinesses, switchBusiness } = useBusinessContext();
 
   // DERIVAZIONE TAB DA URL (Per persistenza durante remount/switch)
@@ -153,6 +156,56 @@ const UserDashboardContent = ({
     }
   };
 
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const dashboardTitleId = 'user-dashboard-title';
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const previouslyFocused =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const dialog = dialogRef.current;
+    const focusFrame = requestAnimationFrame(() => {
+      dialog?.querySelector<HTMLElement>('[aria-label="Chiudi"]')?.focus();
+    });
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!dialog) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const focusable = Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => !el.hasAttribute('disabled') && el.offsetParent !== null);
+      if (focusable.length === 0) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const activeEl = document.activeElement;
+      const inside = activeEl instanceof Node && dialog.contains(activeEl);
+      if (
+        !inside ||
+        (event.shiftKey && activeEl === first) ||
+        (!event.shiftKey && activeEl === last)
+      ) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      cancelAnimationFrame(focusFrame);
+      document.removeEventListener('keydown', onKeyDown);
+      previouslyFocused?.focus();
+    };
+  }, [isOpen, onClose]);
+
   const handleTabChange = (tab: DashboardTab) => {
     setActiveTab(tab);
     if (isMobile) setMobileView('content');
@@ -163,6 +216,8 @@ const UserDashboardContent = ({
     const canonicalPath = router.buildDashboardPath(user.slug, currentIdentifier || undefined, tab);
     navigate(canonicalPath);
   };
+
+  if (!isOpen) return null;
 
   return createPortal(
     <div
@@ -178,6 +233,11 @@ const UserDashboardContent = ({
         onClick={onClose}
       />
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={dashboardTitleId}
+        tabIndex={-1}
         className="relative bg-[#020617] w-full max-w-5xl h-full md:h-[85vh] md:rounded-2xl border-0 md:border border-slate-700 shadow-2xl overflow-hidden flex flex-col animate-in zoom-in-95 pointer-events-auto"
         style={{ zIndex: Z_MODAL }}
       >
@@ -199,7 +259,10 @@ const UserDashboardContent = ({
             >
               {isBusiness ? <Briefcase className="w-6 h-6" /> : <User className="w-6 h-6" />}
             </div>
-            <h2 className="text-xl font-bold text-white uppercase tracking-wider">
+            <h2
+              id={dashboardTitleId}
+              className="text-xl font-bold text-white uppercase tracking-wider"
+            >
               {isBusiness ? 'Business Dashboard' : 'Profilo'}
             </h2>
           </div>
@@ -384,12 +447,16 @@ const UserDashboardContent = ({
                 </div>
               )}
 
-              {activeTab === 'referral' && (
+              {activeTab === 'referral' && referralEnabled && (
                 <UserReferralTab
                   user={user}
                   onUpdateUser={refreshData}
                   onSwitchToOverview={() => handleTabChange('overview_user')}
                 />
+              )}
+
+              {activeTab === 'referral' && !referralEnabled && (
+                <p className="text-sm text-slate-300">{REFERRAL_PROGRAM_DISABLED_MESSAGE}</p>
               )}
 
               {activeTab === 'wallet' && (

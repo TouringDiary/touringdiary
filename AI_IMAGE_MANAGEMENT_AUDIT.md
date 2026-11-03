@@ -1,26 +1,14 @@
 # AI Image Management — Current State Audit
 
-> **Fotografia tecnica dello stato attuale** del repository Touring Diary per la gestione immagini di Personaggi famosi e POI.  
-> **Basato su:** analisi diretta del codice, migration SQL, tipi TypeScript — settembre 2026.  
-> **Obiettivi e decisioni future:** `AI_IMAGE_MANAGEMENT_MASTER_PLAN.md`  
-> **Ultimo aggiornamento audit:** 2026-09-19 (§41 atomicità entità + assignment; D90)
+> **Ruolo:** audit storico. Fotografia del repository al 2026-09-19 (§41 atomicità entità + assignment; D90).  
+> **Non è** lo stato operativo corrente e **non è** un registro del delta.  
+> **Decisioni:** `AI_IMAGE_MANAGEMENT_MASTER_PLAN.md`.  
+> **Delta, unico registro:** `AI_IMAGE_MANAGEMENT_REQUIREMENTS_RECONCILIATION.md`.  
+> L’audit di stato del 2026-10-07 (`AI_IMAGE_STATUS_WIKIMEDIA_ALIGNMENT_AUDIT.md`) è evidenza specialistica di un perimetro. Non sostituisce il registro.
 
-> ## ⚠️ REGOLA OBBLIGATORIA — LETTURA CONGIUNTA
+> ## Storico — regola di lettura fino al 2026-10-10 (non vigente)
 >
-> **PRIMA DI QUALSIASI SVILUPPO** relativo alla gestione immagini devono essere consultati **insieme**:
->
-> 1. `AI_IMAGE_MANAGEMENT_MASTER_PLAN.md`
-> 2. `AI_IMAGE_MANAGEMENT_AUDIT.md`
-> 3. Il file **`AI_IMAGE_MANAGEMENT_MACROFASE_N_FILES.md`** della macrofase corrente
->
-> I tre documenti devono essere **interpretati congiuntamente**.
-> - Il **Master Plan** definisce decisioni e obiettivi approvati.
-> - L'**Audit** descrive lo stato tecnico reale del repository e la progettazione preliminare.
-> - Il file **MACROFASE_N_FILES** definisce file e ambiti tecnici della macrofase corrente.
->
-> **Nessuno dei tre documenti deve essere interpretato isolatamente.**
->
-> **Workflow pre-sviluppo:** (1) leggere i tre documenti → (2) technical design della macrofase → (3) verificare DB/RPC/RLS/Storage → (4) verificare perimetro file → (5) presentare cosa si intende modificare → (6) **attendere approvazione** → (7) solo dopo iniziare **SVILUPPO**.
+> Questo file chiedeva, prima di qualsiasi sviluppo, di leggerlo insieme al Master Plan e alla macrofase, e si presentava come stato tecnico reale. Quella istruzione non è più vigente. Il corpo sotto resta la fotografia del 2026-09-19. Dove il corpo dice «stato attuale», «oggi» o dà un verdetto di pronto o mancante, si intende quella data. Non è un’istruzione per lo sviluppo successivo.
 
 ### Legenda stati
 

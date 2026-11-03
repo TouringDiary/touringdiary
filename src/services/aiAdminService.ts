@@ -186,7 +186,10 @@ function mapPricingVersionsForAdmin(
 export const getAiAdminData = async (): Promise<AiAdminData> => {
   const { data: modelPrices } = await supabase.from('ai_model_prices').select('*').order('model');
 
-  const { data: globalSettings } = await supabase.from('global_settings').select('*');
+  const { data: globalSettings } = await supabase
+    .from('global_settings')
+    .select('*')
+    .neq('key', 'partner_integrations');
 
   const { data: pricingVersions } = await supabase
     .from('pricing_versions')
@@ -229,6 +232,9 @@ export const updateModelCosts = async (model: string, cost: number) => {
  * Aggiorna i budget anonimi in global_settings
  */
 export const updateAnonBudgets = async (key: string, value: string) => {
+  if (key === 'partner_integrations') {
+    throw new Error('Le integrazioni partner si salvano dall’API amministrativa.');
+  }
   const { error } = await supabase
     .from('global_settings')
     .upsert({ key, value, updated_at: new Date().toISOString() });
@@ -896,7 +902,10 @@ export const getActivePricingVersion = async (
  * Recupera i global settings (per Stripe mode, etc)
  */
 export const getGlobalSettings = async () => {
-  const { data, error } = await supabase.from('global_settings').select('*');
+  const { data, error } = await supabase
+    .from('global_settings')
+    .select('*')
+    .neq('key', 'partner_integrations');
   if (error) throw error;
 
   const settings: Record<string, string> = {};

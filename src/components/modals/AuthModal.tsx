@@ -13,7 +13,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type React from 'react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CloseButton } from '@/components/ui/controls/CloseButton';
 import {
@@ -32,7 +32,7 @@ import type { RegisterUserInput } from '../../services/userService';
 import {
   authenticateUser,
   devLogin,
-  refreshUsersCache,
+  fetchTestAccounts,
   registerUser,
 } from '../../services/userService';
 import type { User as UserType } from '../../types/users';
@@ -48,6 +48,7 @@ export const AuthModal = ({ isOpen, onClose, onAuthSuccess }: AuthModalProps) =>
   const [view, setView] = useState<'login' | 'register' | 'verify' | 'dev_quick'>('login');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [referralNotice, setReferralNotice] = useState<string | null>(null);
 
   const { configs } = useConfig();
   const authBg = configs.AUTH_BACKGROUND_IMAGE || configs.auth_background_image;
@@ -83,13 +84,13 @@ export const AuthModal = ({ isOpen, onClose, onAuthSuccess }: AuthModalProps) =>
     }
   }, [registrationEnabled, view]);
 
-  const resetRegistrationFormFields = () => {
+  const resetRegistrationFormFields = useCallback(() => {
     setFirstName('');
     setLastName('');
     setUsername('');
     setAvatarFile(null);
     setAvatarPreview(null);
-  };
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -98,6 +99,7 @@ export const AuthModal = ({ isOpen, onClose, onAuthSuccess }: AuthModalProps) =>
 
     setView('login');
     setError(null);
+    setReferralNotice(null);
     setIsLoading(false);
     setEmail('');
     setPassword('');
@@ -112,30 +114,26 @@ export const AuthModal = ({ isOpen, onClose, onAuthSuccess }: AuthModalProps) =>
       setHasPendingReferral(false);
     }
 
-    refreshUsersCache().then((allUsers) => {
-      if (cancelled) return;
-      let testAccounts = allUsers.filter((u) => u.isTestAccount === true);
-      if (testAccounts.length === 0) {
-        testAccounts = allUsers
-          .filter((u) => u.role === 'admin_all' || u.role === 'admin_limited')
-          .slice(0, 5);
-      }
-      const sortedTests = testAccounts.sort((a, b) => {
-        const roleOrder: Record<string, number> = {
-          admin_all: 0,
-          admin_limited: 1,
-          business: 2,
-          user: 3,
-        };
-        return (roleOrder[a.role] || 99) - (roleOrder[b.role] || 99);
+    if (import.meta.env.DEV) {
+      fetchTestAccounts().then((testAccounts) => {
+        if (cancelled) return;
+        const sortedTests = testAccounts.sort((a, b) => {
+          const roleOrder: Record<string, number> = {
+            admin_all: 0,
+            admin_limited: 1,
+            business: 2,
+            user: 3,
+          };
+          return (roleOrder[a.role] || 99) - (roleOrder[b.role] || 99);
+        });
+        setDemoUsers(sortedTests.slice(0, 8));
       });
-      setDemoUsers(sortedTests.slice(0, 8));
-    });
+    }
 
     return () => {
       cancelled = true;
     };
-  }, [isOpen]);
+  }, [isOpen, resetRegistrationFormFields]);
 
   useGlobalModalEscape(isOpen, onClose);
 
@@ -222,6 +220,7 @@ export const AuthModal = ({ isOpen, onClose, onAuthSuccess }: AuthModalProps) =>
       removeSessionItem('pending_referral_code');
 
       setPendingUser(result.user);
+      setReferralNotice(result.referralNotice ?? null);
       try {
         addNotification(
           result.user.id,
@@ -361,7 +360,7 @@ export const AuthModal = ({ isOpen, onClose, onAuthSuccess }: AuthModalProps) =>
           <CloseButton onClose={onClose} position="absolute" variant="primary" />
 
           {/* VIEW: DEV QUICK LOGIN */}
-          {view === 'dev_quick' ? (
+          {view === 'dev_quick' && import.meta.env.DEV ? (
             <div className="flex-1 flex flex-col animate-in fade-in slide-in-from-right-8">
               <div className="text-center mb-6">
                 <h3 className="text-xl font-bold text-white flex items-center justify-center gap-2">
@@ -438,6 +437,9 @@ export const AuthModal = ({ isOpen, onClose, onAuthSuccess }: AuthModalProps) =>
                   (Se hai "Confirm Email" attivo su Supabase, controlla la posta.)
                 </span>
               </p>
+              {referralNotice ? (
+                <p className="text-amber-300 text-sm mb-6">{referralNotice}</p>
+              ) : null}
 
               <div className="w-full bg-slate-800/50 p-4 rounded-xl border border-slate-700/50">
                 <button
@@ -658,15 +660,17 @@ export const AuthModal = ({ isOpen, onClose, onAuthSuccess }: AuthModalProps) =>
                 </button>
               </form>
 
-              <div className="mt-6 border-t border-slate-800 pt-4 flex justify-center">
-                <button
-                  type="button"
-                  onClick={() => setView('dev_quick')}
-                  className="bg-indigo-900/30 hover:bg-indigo-900/50 text-indigo-400 hover:text-white px-4 py-2 rounded-lg text-[10px] font-black uppercase tracking-widest flex items-center gap-2 transition-all border border-indigo-500/30"
-                >
-                  <Zap className="w-3 h-3 fill-current" /> Test Mode: Login Rapido
-                </button>
-              </div>
+              {import.meta.env.DEV ? (
+                <div className="mt-6 border-t border-slate-800 pt-4 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setView('dev_quick')}
+                    className="bg-indigo-900/30 hover:bg-indigo-900/50 text-indigo-400 hover:text-white px-4 py-2 rounded-lg text-[10px] font-black uppercase tracking-widest flex items-center gap-2 transition-all border border-indigo-500/30"
+                  >
+                    <Zap className="w-3 h-3 fill-current" /> Test Mode: Login Rapido
+                  </button>
+                </div>
+              ) : null}
             </div>
           )}
         </div>

@@ -3,6 +3,7 @@
  */
 
 import {
+  applyResolvedSponsorPoiDisplayImages,
   convertSponsorToPoi,
   mapResolvedSponsor,
   normalizeJoinedSponsorRow,
@@ -107,7 +108,8 @@ export async function getSponsorPoisByIds(ids: string[]): Promise<PointOfInteres
     return [];
   }
 
-  return (data ?? []).map((row) =>
-    convertSponsorToPoi(mapResolvedSponsor(normalizeJoinedSponsorRow(row))),
+  const resolved = await applyResolvedSponsorPoiDisplayImages(
+    (data ?? []).map((row) => mapResolvedSponsor(normalizeJoinedSponsorRow(row))),
   );
+  return resolved.map(convertSponsorToPoi);
 }

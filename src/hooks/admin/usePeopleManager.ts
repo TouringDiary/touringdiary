@@ -33,6 +33,7 @@ export const usePeopleManager = (cityId: string, cityName: string) => {
     wikidataImportUi: aiLogic.wikidataImportUi,
     wikidataImportProcessing: aiLogic.wikidataImportProcessing,
     closeWikidataImportUi: aiLogic.closeWikidataImportUi,
+    requestManualWikidataLookup: aiLogic.requestManualWikidataLookup,
     selectWikidataCandidate: aiLogic.selectWikidataCandidate,
     confirmWikidataCommonsImport: aiLogic.confirmWikidataCommonsImport,
 

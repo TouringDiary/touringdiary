@@ -21,7 +21,7 @@ interface Props {
   onAddToItinerary: (poi: PointOfInterest) => void;
   user?: UserType;
   onOpenAuth?: () => void;
-  onSuggestEdit?: (name: string) => void;
+  onSuggestEdit?: (name: string, kind?: 'guide' | 'operator') => void;
 }
 
 export const CityInfoModal = ({

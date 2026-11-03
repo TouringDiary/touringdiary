@@ -67,19 +67,25 @@ function useCategoriesDialogFocusTrap(
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
       const activeEl = document.activeElement;
+      const inside = activeEl instanceof Node && dialog.contains(activeEl);
+      if (!inside) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+        return;
+      }
       if (event.shiftKey && (activeEl === first || activeEl === dialog)) {
         event.preventDefault();
         last.focus();
-      } else if (!event.shiftKey && activeEl === last) {
+      } else if (!event.shiftKey && (activeEl === last || activeEl === dialog)) {
         event.preventDefault();
         first.focus();
       }
     };
 
-    dialog?.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('keydown', handleKeyDown);
     return () => {
       cancelAnimationFrame(focusRaf);
-      dialog?.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('keydown', handleKeyDown);
     };
   }, [active, dialogRef, initialFocusRef]);
 }
@@ -121,6 +127,7 @@ export const CulturePeople: React.FC<CulturePeopleProps> = ({ cityId, cityName }
     wikidataImportUi,
     wikidataImportProcessing,
     closeWikidataImportUi,
+    requestManualWikidataLookup,
     selectWikidataCandidate,
     confirmWikidataCommonsImport,
   } = usePeopleManager(cityId, cityName);
@@ -473,6 +480,7 @@ export const CulturePeople: React.FC<CulturePeopleProps> = ({ cityId, cityName }
           onClose={() => setPreviewModalOpen(false)}
           city={{ ...city, details: { ...city.details, famousPeople: peopleList } }}
           onAddToItinerary={() => {}}
+          itineraryActions={false}
           initialPersonId={previewInitialId}
         />
       )}
@@ -574,6 +582,22 @@ export const CulturePeople: React.FC<CulturePeopleProps> = ({ cityId, cityName }
 
         {selectedCount > 0 && (
           <div className="flex items-center gap-2 animate-in slide-in-from-top-2">
+            <button
+              type="button"
+              onClick={() => {
+                const onlyId = selectableIds.filter((id) => selectedIds.has(id));
+                const person = peopleList.find((item) => item.id === onlyId[0]);
+                if (onlyId.length !== 1 || !person) {
+                  alert('Seleziona un solo personaggio per avviare la ricerca Wikidata.');
+                  return;
+                }
+                void requestManualWikidataLookup(person);
+              }}
+              disabled={isBulkProcessing || wikidataImportProcessing}
+              className="flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-white px-3 py-1.5 min-h-11 rounded-lg text-[10px] font-bold uppercase transition-colors border border-slate-600"
+            >
+              Cerca Wikidata
+            </button>
             <button
               type="button"
               onClick={() => handleBulkPublish()}

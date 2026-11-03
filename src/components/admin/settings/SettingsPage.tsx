@@ -2,6 +2,7 @@ import { FolderKanban, Globe2, Layers, Link, Palette, Puzzle, Settings } from 'l
 import type React from 'react';
 import { useState } from 'react';
 import { useConfig } from '@/context/ConfigContext';
+import type { PartnerIntegration } from '@/types/partners';
 import { AdminPageHeader } from '../common/AdminPageHeader';
 import DesignSystemSettings from '../design/DesignSystemSettings';
 import FoundationSettingsPanel from '../foundation/FoundationSettingsPanel';
@@ -9,6 +10,9 @@ import MyWorldStyleSettingsPanel from '../myworld/MyWorldStyleSettingsPanel';
 import { GlobalSettingsPanel } from './GlobalSettingsPanel';
 import { PartnerIntegrationsPanel } from './PartnerIntegrationsPanel';
 import { WorkspaceEngineSettingsPanel } from './WorkspaceEngineSettingsPanel';
+
+/** Riferimento stabile: `?? {}` creerebbe un oggetto nuovo a ogni render e annullerebbe il GET. */
+const EMPTY_PARTNER_INTEGRATIONS: Record<string, PartnerIntegration> = {};
 
 const TABS = [
   { id: 'design_system', label: 'Design System', icon: Palette },
@@ -38,22 +42,26 @@ export const SettingsPage: React.FC = () => {
         className="!mb-6"
       />
 
-      <div className="flex gap-2 border-b border-slate-800 mb-6">
+      <nav
+        aria-label="Sezioni impostazioni"
+        className="flex gap-2 overflow-x-auto border-b border-slate-800 mb-6"
+      >
         {TABS.map((tab) => {
           const isActive = activeTab === tab.id;
           return (
             <button
               type="button"
               key={tab.id}
+              aria-pressed={isActive}
               onClick={() => setActiveTab(tab.id)}
-              className={`flex items-center gap-2 px-4 py-2 text-xs font-bold uppercase rounded-t-lg border-b-2 ${isActive ? 'border-indigo-500 text-white' : 'border-transparent text-slate-400 hover:text-white'}`}
+              className={`flex min-h-11 shrink-0 items-center gap-2 px-4 py-2 text-xs font-bold uppercase rounded-t-lg border-b-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-400 ${isActive ? 'border-indigo-500 text-white' : 'border-transparent text-slate-400 hover:text-white'}`}
             >
               <tab.icon className={`w-4 h-4 ${isActive ? 'text-indigo-400' : ''}`} />
               {tab.label}
             </button>
           );
         })}
-      </div>
+      </nav>
 
       <div className="flex-1 overflow-y-auto">
         {activeTab === 'design_system' ? (
@@ -64,11 +72,11 @@ export const SettingsPage: React.FC = () => {
           <MyWorldStyleSettingsPanel />
         ) : activeTab === 'workspace_engine' ? (
           <WorkspaceEngineSettingsPanel onSaveSuccess={refreshConfig} />
-        ) : activeTab === 'partner_integrations' && configs.partner_integrations ? (
+        ) : activeTab === 'partner_integrations' ? (
           <PartnerIntegrationsPanel
             key={activeTab}
             configKey={activeTab}
-            data={configs.partner_integrations}
+            data={configs.partner_integrations ?? EMPTY_PARTNER_INTEGRATIONS}
             onSaveSuccess={refreshConfig}
           />
         ) : activeConfigData !== undefined && activeConfigData !== null ? (

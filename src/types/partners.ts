@@ -26,17 +26,19 @@ export interface PartnerIntegration {
   };
   affiliate?: {
     base_url: string;
-    param_name: string;
+    /** Assente nelle configurazioni salvate prima del campo. Vuoto usa `tag`. */
+    param_name?: string;
     tracking_id: string;
-    search_query_param: string;
+    /** Assente se il partner non ha un parametro di ricerca. Non viene sostituito. */
+    search_query_param?: string;
   };
   api_config?: {
     enabled: boolean;
-    credentials: {
-      access_key: string;
-      secret_key: string;
-      associate_tag: string;
-      marketplace: string;
+    credentials?: {
+      access_key?: string;
+      secret_key?: string;
+      associate_tag?: string;
+      marketplace?: string;
     };
   };
 }

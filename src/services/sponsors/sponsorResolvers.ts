@@ -16,6 +16,7 @@ import type {
 } from '../../types';
 import type { DatabaseJoinedSponsor, DatabaseJoinedSponsorRequest } from '../../types/database';
 import { sanitizeMediaStatus } from '../../utils/media';
+import { applyPoiD22PublicDisplayImages } from '../poi/poiImageReadService';
 import { getTodayDateString } from './_internalTypes';
 
 /**
@@ -26,13 +27,13 @@ export const SPONSOR_REQUEST_SELECT = `*,cities!city_id(*),pricing_versions!pric
 
 /** Colonne ammesse in lettura pubblica vetrina (VT-SPONSOR-PUBLIC-READ / DL-032). */
 export const SPONSOR_PUBLIC_VITRINE_COLUMNS =
-  'id,city_id,company_name,contact_name,type,tier,status,start_date,end_date,plan,poi_category,poi_sub_category,poi_id,shop_id,guide_id,operator_id,address,pricing_version_id,request_id,created_at,updated_at';
+  'id,city_id,region_id,company_name,contact_name,type,tier,status,start_date,end_date,plan,poi_category,poi_sub_category,poi_id,shop_id,guide_id,operator_id,address,pricing_version_id,request_id,created_at,updated_at';
 
 const SPONSOR_PRICING_VERSION_JOIN =
   'pricing_versions!pricing_version_id(price,plans:plan_id(name,type))';
 
 const SPONSOR_RESOURCE_JOIN_SELECT =
-  'cities!city_id(*),last_city:cities!sponsors_last_city_id_fkey(name,continent,nation,admin_region,zone),pois!poi_id(name,description,image_url,image_status,coords_lat,coords_lng,category,sub_category,address,website,phone,opening_hours),shops!shop_id(name,slug,description,image_url,image_status,coords_lat,coords_lng,address,website,phone,opening_hours),city_guides!guide_id(name,slug,description,image_url,specialties,languages,phone,website),city_tour_operators!operator_id(name,slug,description,image_url,coords_lat,coords_lng,address,opening_hours)';
+  'cities!city_id(*),last_city:cities!sponsors_last_city_id_fkey(name,continent,nation,admin_region,zone),pois!poi_id(name,description,image_url,image_status,coords_lat,coords_lng,category,sub_category,address,website,phone,opening_hours,city_id),shops!shop_id(name,slug,description,image_url,image_status,coords_lat,coords_lng,address,website,phone,opening_hours),city_guides!guide_id(name,slug,description,image_url,specialties,languages,phone,website),city_tour_operators!operator_id(name,slug,description,image_url,coords_lat,coords_lng,address,opening_hours)';
 
 export const SPONSOR_PUBLIC_VITRINE_SELECT = `${SPONSOR_PUBLIC_VITRINE_COLUMNS},${SPONSOR_RESOURCE_JOIN_SELECT},${SPONSOR_PRICING_VERSION_JOIN}`;
 
@@ -165,6 +166,7 @@ export const mapDbSponsorToApp = (dbSponsor: SponsorMapperInput): Sponsor => {
   return {
     id: dbSponsor.id,
     cityId: dbSponsor.city_id || '',
+    regionId: dbSponsor.region_id ?? null,
     contactName: dbSponsor.contact_name || '',
     companyName: dbSponsor.company_name || '',
     vatNumber: dbSponsor.vat_number || '',
@@ -284,8 +286,51 @@ export const mapResolvedSponsor = (dbRow: SponsorMapperInput): ResolvedSponsor =
     };
   }
 
-  return { ...sponsor, resolvedData };
+  return { ...sponsor, poiCityId: dbRow.pois?.city_id ?? undefined, resolvedData };
 };
+
+/**
+ * I POI collegati a uno sponsor non usano più `pois.image_url`.
+ * L'URL pubblico arriva dalla stessa cascata D-22 del dettaglio città.
+ * Negozi, guide e operatori restano sulla propria colonna.
+ */
+export async function applyResolvedSponsorPoiDisplayImages(
+  sponsors: ResolvedSponsor[],
+): Promise<ResolvedSponsor[]> {
+  const linked = sponsors.filter((sponsor) => {
+    const imageCityId = sponsor.cityId || sponsor.poiCityId;
+    return Boolean(sponsor.poiId && imageCityId && sponsor.resolvedData);
+  });
+  if (linked.length === 0) return sponsors;
+
+  const probes: PointOfInterest[] = linked.map((sponsor) => ({
+    id: sponsor.poiId ?? '',
+    cityId: sponsor.cityId || sponsor.poiCityId || '',
+    name: sponsor.resolvedData?.name ?? sponsor.companyName,
+    description: sponsor.resolvedData?.description ?? '',
+    category: sponsor.resolvedData?.category ?? 'discovery',
+    imageUrl: '',
+  }));
+
+  let displayed: PointOfInterest[];
+  try {
+    displayed = await applyPoiD22PublicDisplayImages(probes);
+  } catch (error) {
+    console.warn('[sponsorResolvers] Immagini D-22 dei POI sponsor non applicate:', error);
+    return sponsors;
+  }
+
+  const urlByPoiId = new Map(displayed.map((poi) => [poi.id, poi.imageUrl ?? '']));
+  return sponsors.map((sponsor) => {
+    if (!sponsor.poiId || !sponsor.resolvedData) return sponsor;
+    const imageUrl = urlByPoiId.get(sponsor.poiId);
+    if (imageUrl === undefined) return sponsor;
+    return {
+      ...sponsor,
+      resolvedData: { ...sponsor.resolvedData, imageUrl },
+    };
+  });
+}
 
 export const isResolvedSponsor = (
   sponsor: Sponsor | ResolvedSponsor,

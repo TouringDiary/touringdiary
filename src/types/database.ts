@@ -101,6 +101,7 @@ export interface DatabaseJoinedSponsor extends DatabaseSponsor {
     | 'website'
     | 'phone'
     | 'opening_hours'
+    | 'city_id'
   > | null;
   /**
    * Proiezione parziale: corrisponde alle colonne shops in SPONSOR_CONTRACT_SELECT.

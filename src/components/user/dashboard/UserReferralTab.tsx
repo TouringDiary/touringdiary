@@ -18,17 +18,20 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { DESKTOP_MIN_QUERY } from '@/constants/breakpoints';
+import { PLATFORM_FEATURE_FLAG_KEYS } from '@/constants/platformFeatureFlags';
+import { useFeatureFlag } from '@/context/PlatformControlContext';
+import { REFERRAL_FLASH_DEFAULT, REFERRAL_PRO_DEFAULT } from '@/domain/referral/referralProgram';
 import { showGlobalAlert } from '@/services/ui/toastService';
 import { useSystemMessage } from '../../../hooks/useSystemMessage';
 import { getActiveSocialTemplates } from '../../../services/socialMarketingService';
-import { getAllUsers, getUserById, refreshUsersCache } from '../../../services/userService';
+import { fetchMyReferrals, redeemReferralCode } from '../../../services/userService';
 import type { SocialTemplate, User as UserType } from '../../../types/index';
 import { DraggableSlider } from '../../common/DraggableSlider';
 import { SocialCardGenerator } from '../../user/referral/SocialCardGenerator';
 
 interface Props {
   user: UserType;
-  onUpdateUser?: (updatedUser: UserType) => void;
+  onUpdateUser?: () => void | Promise<void>;
   onSwitchToOverview?: () => void;
 }
 
@@ -52,14 +55,28 @@ const SECTION_BOX_STYLE =
 export const UserReferralTab = ({ user, onUpdateUser, onSwitchToOverview }: Props) => {
   const [referrals, setReferrals] = useState<UserType[]>([]);
   const [templates, setTemplates] = useState<SocialTemplate[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const [referralsLoading, setReferralsLoading] = useState(true);
+  const [templatesLoading, setTemplatesLoading] = useState(true);
+  const [referralsError, setReferralsError] = useState<string | null>(null);
+  const [templatesError, setTemplatesError] = useState<string | null>(null);
   const [codeToRedeem, setCodeToRedeem] = useState('');
   const [isRedeeming, setIsRedeeming] = useState(false);
   const [redeemResult, setRedeemResult] = useState<{ success: boolean; msg: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const copiedTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [referrer, setReferrer] = useState<UserType | null>(null);
+  const userIdRef = useRef(user.id);
+  userIdRef.current = user.id;
+  const referralMountedRef = useRef(true);
+  useEffect(() => {
+    referralMountedRef.current = true;
+    return () => {
+      referralMountedRef.current = false;
+    };
+  }, []);
   const [referralLink, setReferralLink] = useState('');
+  const flashFlag = useFeatureFlag(PLATFORM_FEATURE_FLAG_KEYS.REFERRAL_FLASH);
+  const proFlag = useFeatureFlag(PLATFORM_FEATURE_FLAG_KEYS.REFERRAL_PRO);
 
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia(DESKTOP_MIN_QUERY).matches : false,
@@ -93,47 +110,64 @@ export const UserReferralTab = ({ user, onUpdateUser, onSwitchToOverview }: Prop
       if (baseUrl.startsWith('blob:') || baseUrl === 'null') {
         baseUrl = 'https://touringdiary-it.com';
       }
-      setReferralLink(`${baseUrl}?ref=${user.referralCode}`);
+      setReferralLink(user.referralCode ? `${baseUrl}?ref=${user.referralCode}` : '');
     }
   }, [user.referralCode]);
 
   useEffect(() => {
     let isMounted = true;
 
-    const loadData = async () => {
-      if (user.role === 'guest' || user.id === 'guest') {
-        if (isMounted) setIsLoading(false);
-        return;
-      }
+    setReferrals([]);
+    setReferrer(null);
+    setTemplates([]);
+    setRedeemResult(null);
+    setIsRedeeming(false);
+    setReferralsError(null);
+    setTemplatesError(null);
 
-      if (isMounted) setIsLoading(true);
+    if (user.role === 'guest' || user.id === 'guest') {
+      setReferralsLoading(false);
+      setTemplatesLoading(false);
+      return () => {
+        isMounted = false;
+      };
+    }
+
+    setReferralsLoading(true);
+    setTemplatesLoading(true);
+
+    void (async () => {
       try {
-        await refreshUsersCache();
+        const circle = await fetchMyReferrals();
         if (!isMounted) return;
-        const allUsers = getAllUsers();
-        const list = allUsers.filter((u) => u.referredBy === user.id);
-        const socialTpls = await getActiveSocialTemplates();
-        if (!isMounted) return;
-
-        setReferrals(list);
-        setTemplates(socialTpls);
-
-        if (user.referredBy) {
-          const guide = getUserById(user.referredBy);
-          setReferrer(guide || null);
-        }
+        setReferrals(circle.referrals);
+        setReferrer(circle.referrer);
       } catch (e) {
         console.error('Errore caricamento referral', e);
+        if (!isMounted) return;
+        setReferralsError('Impossibile caricare i viaggiatori invitati.');
       } finally {
-        if (isMounted) setIsLoading(false);
+        if (isMounted) setReferralsLoading(false);
       }
-    };
+    })();
 
-    loadData();
+    void (async () => {
+      try {
+        const socialTpls = await getActiveSocialTemplates();
+        if (!isMounted) return;
+        setTemplates(socialTpls);
+      } catch (e) {
+        console.error('Errore caricamento modelli social', e);
+        if (!isMounted) return;
+        setTemplatesError('Impossibile caricare le cartoline.');
+      } finally {
+        if (isMounted) setTemplatesLoading(false);
+      }
+    })();
     return () => {
       isMounted = false;
     };
-  }, [user.id, user.referredBy]);
+  }, [user.id, user.role]);
 
   const handleCopy = async (textToCopy?: string) => {
     const text = textToCopy || referralLink;
@@ -154,7 +188,10 @@ export const UserReferralTab = ({ user, onUpdateUser, onSwitchToOverview }: Prop
 
   const getShareText = () => {
     if (!shareTemplate.body) {
-      return `Ciao! Sto organizzando il mio viaggio con Touring Diary! È incredibile e GRATIS!\nUsa il mio codice ${user.referralCode} per avere crediti extra.\nLink: ${referralLink}`;
+      const codeLine = user.referralCode
+        ? `\nUsa il mio codice ${user.referralCode} per avere crediti extra.\nLink: ${referralLink}`
+        : '';
+      return `Ciao! Sto organizzando il mio viaggio con Touring Diary! È incredibile e GRATIS!${codeLine}`;
     }
     return shareTemplate.body;
   };
@@ -188,23 +225,65 @@ export const UserReferralTab = ({ user, onUpdateUser, onSwitchToOverview }: Prop
         void handleCopy(decodeURIComponent(text));
         return;
     }
-    const popup = window.open(link, '_blank', 'noopener,noreferrer');
-    if (!popup) {
+    if (!referralLink) return;
+    const opened = window.open(link, '_blank', 'noopener,noreferrer');
+    if (!opened) {
       showGlobalAlert(
-        'Impossibile aprire la finestra di condivisione. Controlla il blocco popup del browser.',
+        'Il browser ha bloccato la finestra di condivisione. Consenti i popup e riprova.',
       );
     }
   };
 
-  const handleRedeem = async () => {
-    // TODO: re-enable redeemReferralCode when the flow is restored.
-    showGlobalAlert('La funzione di riscatto codice è temporaneamente disabilitata.');
-  };
+  const flashPrize =
+    typeof flashFlag?.effectiveValue === 'number' &&
+    Number.isInteger(flashFlag.effectiveValue) &&
+    flashFlag.effectiveValue >= 0
+      ? flashFlag.effectiveValue
+      : REFERRAL_FLASH_DEFAULT;
+  const proPrize =
+    typeof proFlag?.effectiveValue === 'number' &&
+    Number.isInteger(proFlag.effectiveValue) &&
+    proFlag.effectiveValue >= 0
+      ? proFlag.effectiveValue
+      : REFERRAL_PRO_DEFAULT;
 
-  // CALCOLO CREDITI TOTALI
-  const bonusFromGuide = user.referredBy ? 20 : 0;
-  const bonusFromFriends = referrals.length * 20;
-  const totalEarnedCredits = bonusFromGuide + bonusFromFriends;
+  const handleRedeem = async () => {
+    if (!codeToRedeem || isRedeeming) return;
+    const userIdAtStart = user.id;
+    const stillThisAccount = () =>
+      referralMountedRef.current && userIdRef.current === userIdAtStart;
+    setIsRedeeming(true);
+    setRedeemResult(null);
+    let redeemed = false;
+    try {
+      const result = await redeemReferralCode(codeToRedeem);
+      if (!stillThisAccount()) return;
+      setRedeemResult({ success: result.success, msg: result.message });
+      redeemed = result.success;
+      if (!result.success) return;
+      try {
+        await onUpdateUser?.();
+      } catch (error) {
+        console.error('[Referral] Aggiornamento profilo dopo il riscatto non riuscito:', error);
+      }
+      if (!stillThisAccount()) return;
+      try {
+        const circle = await fetchMyReferrals();
+        if (!stillThisAccount()) return;
+        setReferrals(circle.referrals);
+        setReferrer(circle.referrer);
+      } catch (error) {
+        console.error('[Referral] Elenco referral non ricaricato:', error);
+      }
+    } catch (error) {
+      if (!redeemed && stillThisAccount()) {
+        console.error('[Referral] Riscatto non riuscito:', error);
+        setRedeemResult({ success: false, msg: 'Riscatto non riuscito.' });
+      }
+    } finally {
+      if (stillThisAccount()) setIsRedeeming(false);
+    }
+  };
 
   return (
     <div className="space-y-8 animate-in fade-in slide-in-from-right-4 pb-12">
@@ -223,8 +302,12 @@ export const UserReferralTab = ({ user, onUpdateUser, onSwitchToOverview }: Prop
             </h2>
             <div className="text-indigo-100 text-sm max-w-md mx-auto leading-relaxed">
               <p className="mb-2">
-                Condividi il tuo codice. Per ogni amico che si iscrive, entrambi ricevete{' '}
-                <strong>+20 Crediti AI Extra</strong>.
+                Condividi il tuo codice. Quando un amico completa l'iscrizione con il codice,
+                entrambi ricevete{' '}
+                <strong>
+                  {flashPrize} crediti Flash e {proPrize} crediti Pro
+                </strong>
+                . Il solo invio del link non assegna crediti.
               </p>
 
               {onSwitchToOverview && (
@@ -252,6 +335,7 @@ export const UserReferralTab = ({ user, onUpdateUser, onSwitchToOverview }: Prop
                 type="button"
                 onClick={() => handleCopy()}
                 className="bg-white text-indigo-600 hover:bg-indigo-50 p-3 rounded-xl shadow-lg transition-all active:scale-95"
+                aria-label="Copia link referral"
                 title="Copia Link"
               >
                 {copied ? <Check className="w-5 h-5" /> : <Copy className="w-5 h-5" />}
@@ -264,6 +348,7 @@ export const UserReferralTab = ({ user, onUpdateUser, onSwitchToOverview }: Prop
                 type="button"
                 onClick={() => handleSocialShare('whatsapp')}
                 className="bg-[#25D366] hover:bg-[#20bd5a] text-white p-2.5 rounded-xl transition-all shadow-lg flex items-center justify-center group"
+                aria-label="Condividi su WhatsApp"
                 title="WhatsApp"
               >
                 <WhatsAppIcon className="w-6 h-6" />
@@ -272,6 +357,7 @@ export const UserReferralTab = ({ user, onUpdateUser, onSwitchToOverview }: Prop
                 type="button"
                 onClick={() => handleSocialShare('facebook')}
                 className="bg-[#1877F2] hover:bg-[#166fe5] text-white p-2.5 rounded-xl transition-all shadow-lg flex items-center justify-center"
+                aria-label="Condividi su Facebook"
                 title="Facebook"
               >
                 <Facebook className="w-6 h-6 fill-current" />
@@ -280,6 +366,7 @@ export const UserReferralTab = ({ user, onUpdateUser, onSwitchToOverview }: Prop
                 type="button"
                 onClick={() => handleSocialShare('twitter')}
                 className="bg-black hover:bg-slate-900 text-white p-2.5 rounded-xl transition-all shadow-lg flex items-center justify-center"
+                aria-label="Condividi su X"
                 title="X (Twitter)"
               >
                 <Twitter className="w-6 h-6 fill-current" />
@@ -288,6 +375,7 @@ export const UserReferralTab = ({ user, onUpdateUser, onSwitchToOverview }: Prop
                 type="button"
                 onClick={() => handleSocialShare('linkedin')}
                 className="bg-[#0077b5] hover:bg-[#006fa3] text-white p-2.5 rounded-xl transition-all shadow-lg flex items-center justify-center"
+                aria-label="Condividi su LinkedIn"
                 title="LinkedIn"
               >
                 <Linkedin className="w-6 h-6 fill-current" />
@@ -296,6 +384,7 @@ export const UserReferralTab = ({ user, onUpdateUser, onSwitchToOverview }: Prop
                 type="button"
                 onClick={() => handleSocialShare('copy')}
                 className="bg-slate-100 hover:bg-white text-slate-600 p-2.5 rounded-xl transition-all shadow-lg flex items-center justify-center"
+                aria-label="Copia testo completo"
                 title="Copia Testo Completo"
               >
                 {copied ? (
@@ -319,42 +408,10 @@ export const UserReferralTab = ({ user, onUpdateUser, onSwitchToOverview }: Prop
             </div>
             <div>
               <h3 className="text-xl font-bold text-white leading-none">Il tuo Bottino</h3>
-              <p className="text-xs text-slate-500 mt-1">Crediti accumulati con il programma</p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-6 bg-slate-900/50 p-2 px-4 rounded-xl border border-slate-800">
-            <div className="text-right">
-              <span className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-0.5">
-                Totale Guadagnato
-              </span>
-              <div className="text-3xl font-black text-white flex items-center justify-end gap-1">
-                {totalEarnedCredits}{' '}
-                <span className="text-sm font-bold text-slate-600">crediti</span>
-              </div>
-            </div>
-            <div className="w-px h-10 bg-slate-700"></div>
-            <div className="flex flex-col gap-1 text-xs min-w-[80px]">
-              <div className="flex justify-between items-center w-full">
-                <span className="text-slate-500 font-bold uppercase text-[9px] tracking-wide">
-                  Guide:
-                </span>
-                <span
-                  className={`font-mono font-bold ${bonusFromGuide > 0 ? 'text-indigo-400' : 'text-slate-600'}`}
-                >
-                  +{bonusFromGuide}
-                </span>
-              </div>
-              <div className="flex justify-between items-center w-full">
-                <span className="text-slate-500 font-bold uppercase text-[9px] tracking-wide">
-                  Inviti:
-                </span>
-                <span
-                  className={`font-mono font-bold ${bonusFromFriends > 0 ? 'text-emerald-400' : 'text-slate-600'}`}
-                >
-                  +{bonusFromFriends}
-                </span>
-              </div>
+              <p className="text-xs text-slate-500 mt-1">
+                I premi vanno nel wallet AI: {flashPrize} Flash e {proPrize} Pro per ogni invito
+                valido. Non sono un conteggio a parte.
+              </p>
             </div>
           </div>
         </div>
@@ -443,7 +500,7 @@ export const UserReferralTab = ({ user, onUpdateUser, onSwitchToOverview }: Prop
                   <span className="block text-[8px] text-indigo-300 font-black uppercase tracking-widest">
                     BONUS
                   </span>
-                  <span className="text-lg font-black text-white leading-none">+20</span>
+                  <span className="text-xs font-black text-white leading-none">Premio AI</span>
                 </div>
               </div>
             )}
@@ -461,7 +518,7 @@ export const UserReferralTab = ({ user, onUpdateUser, onSwitchToOverview }: Prop
             </div>
 
             <div className="max-h-[300px] overflow-y-auto custom-scrollbar pr-1 space-y-3">
-              {isLoading ? (
+              {referralsLoading ? (
                 <div className="py-8 flex justify-center">
                   <Loader2 className="w-6 h-6 animate-spin text-slate-600" />
                 </div>
@@ -492,11 +549,15 @@ export const UserReferralTab = ({ user, onUpdateUser, onSwitchToOverview }: Prop
                     </div>
                     <div className="text-center bg-emerald-900/10 px-2 py-1 rounded border border-emerald-500/20 shrink-0">
                       <span className="text-emerald-400 text-xs font-black flex items-center gap-0.5">
-                        <Plus className="w-3 h-3" /> 20
+                        <Plus className="w-3 h-3" /> Premio AI
                       </span>
                     </div>
                   </div>
                 ))
+              ) : referralsError ? (
+                <p className="text-center text-rose-300 text-xs font-medium px-4 py-8" role="alert">
+                  {referralsError}
+                </p>
               ) : (
                 <div className="text-center py-10 border-2 border-dashed border-slate-800 rounded-2xl flex flex-col items-center gap-2">
                   <Award className="w-8 h-8 text-slate-700" />
@@ -521,10 +582,14 @@ export const UserReferralTab = ({ user, onUpdateUser, onSwitchToOverview }: Prop
           </div>
         </div>
 
-        {isLoading ? (
+        {templatesLoading ? (
           <div className="flex-1 flex items-center justify-center text-slate-500 py-12">
             <Loader2 className="w-8 h-8 animate-spin" />
           </div>
+        ) : templatesError ? (
+          <p className="text-rose-300 text-xs font-medium py-8" role="alert">
+            {templatesError}
+          </p>
         ) : (
           <div className="w-full overflow-hidden">
             {templates.length > 0 ? (

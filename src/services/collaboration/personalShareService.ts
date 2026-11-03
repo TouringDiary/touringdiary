@@ -1,8 +1,8 @@
 import type { SharedResourceKind } from '@/domain/collaboration';
 import { isSharedResourceKind } from '@/domain/collaboration';
+import { resolveAuthenticatedUserId } from '@/services/auth/authIdentity';
 import { duplicateSuitcaseEntityAsync } from '@/services/suitcaseService';
 import { supabase } from '@/services/supabaseClient';
-import { randomUUID } from '@/utils/runtimeId';
 import { resolveResourceOwnerId } from './shareableResourceOwnerLookup';
 import { getWorkspaceResourceAccessForUser } from './workspaceAccessLookup';
 import { isWorkspaceMember } from './workspaceService';
@@ -40,6 +40,16 @@ function kindMismatchMessage(kind: SuitcaseTableEntityKind): string {
     : 'La risorsa non è una Valigia operativa.';
 }
 
+async function rejectUnlessAuthenticatedTarget(
+  targetUserId: string,
+): Promise<PersonalResourceDuplicateResult | null> {
+  const callerId = await resolveAuthenticatedUserId();
+  if (!callerId || callerId !== targetUserId) {
+    return { success: false, error: 'La copia resta sul profilo autenticato.' };
+  }
+  return null;
+}
+
 function defaultTitleForKind(kind: SharedResourceKind): string {
   if (kind === 'diary') return 'Diario';
   if (kind === 'user_template') return 'Template';
@@ -55,47 +65,22 @@ async function duplicateDiaryCopy(
   targetUserId: string,
   title?: string,
 ): Promise<PersonalResourceDuplicateResult> {
-  const { data: source, error } = await supabase
-    .from('itineraries')
-    .select('id, user_id, title, description, duration_days, type, status, items_json, main_city')
-    .eq('id', resourceId)
-    .eq('user_id', ownerId)
-    .eq('type', 'personal')
-    .maybeSingle();
+  const rejected = await rejectUnlessAuthenticatedTarget(targetUserId);
+  if (rejected) return rejected;
 
-  if (error) {
-    console.error('[personalShareService] duplicateDiaryCopy:', error.message);
-    return { success: false, error: 'Impossibile verificare il Diario da copiare.' };
-  }
-  if (!source) {
-    return { success: false, error: 'Diario non trovato o accesso negato.' };
-  }
-
-  const copiedResourceId = randomUUID();
-  const now = new Date().toISOString();
-  const copiedItemsJson =
-    source.items_json != null ? JSON.parse(JSON.stringify(source.items_json)) : null;
-
-  // Copia staccata dal Viaggio MySpace: niente viaggio_id (delete MySpace ↛ delete copie WS).
-  const { error: insertError } = await supabase.from('itineraries').insert({
-    id: copiedResourceId,
-    user_id: targetUserId,
-    title: title ?? source.title ?? defaultTitleForKind('diary'),
-    description: source.description ?? 'Bozza salvata',
-    duration_days: source.duration_days ?? 1,
-    type: 'personal',
-    status: source.status ?? 'draft',
-    items_json: copiedItemsJson,
-    main_city: source.main_city,
-    suitcase_id: null,
-    viaggio_id: null,
-    created_at: now,
-    updated_at: now,
-    last_modified_by: targetUserId,
+  // Il controllo di accesso è nella RPC. Un collegamento Workspace non basta.
+  const { data: copiedResourceId, error } = await supabase.rpc('copy_personal_diary_for_caller', {
+    p_source_diary_id: resourceId,
+    p_owner_id: ownerId,
+    ...(title ? { p_title: title } : {}),
   });
 
-  if (insertError) {
-    console.error('[personalShareService] duplicateDiaryCopy insert:', insertError.message);
+  if (error || !copiedResourceId) {
+    console.error('[personalShareService] duplicateDiaryCopy:', error?.message);
+    const message = error?.message ?? '';
+    if (message.includes('FORBIDDEN') || message.includes('INVALID_SOURCE')) {
+      return { success: false, error: 'Diario non trovato o accesso negato.' };
+    }
     return { success: false, error: 'Impossibile creare la copia personale del Diario.' };
   }
 
@@ -112,6 +97,9 @@ async function duplicateSuitcaseTableEntityCopy(
   targetUserId: string,
   title: string,
 ): Promise<PersonalResourceDuplicateResult> {
+  const rejected = await rejectUnlessAuthenticatedTarget(targetUserId);
+  if (rejected) return rejected;
+
   const { data: source, error } = await supabase
     .from('suitcases')
     .select('id, user_id, title, is_user_template')
@@ -150,6 +138,9 @@ export async function duplicateSharedResourceForInvitee(
   if (!isSharedResourceKind(kind)) {
     return { success: false, error: 'Tipo di risorsa non valido.' };
   }
+
+  const rejected = await rejectUnlessAuthenticatedTarget(inviteeId);
+  if (rejected) return rejected;
 
   if (kind === 'diary') {
     return duplicateDiaryCopy(resourceId, ownerId, inviteeId);
@@ -191,6 +182,9 @@ export async function savePersonalCopyFromWorkspace(
     return { success: false, error: 'Tipo di risorsa non valido.' };
   }
 
+  const rejected = await rejectUnlessAuthenticatedTarget(userId);
+  if (rejected) return rejected;
+
   if (!(await isWorkspaceMember(workspaceId, userId))) {
     return { success: false, error: 'Non sei membro di questo workspace.' };
   }
@@ -220,6 +214,9 @@ export async function duplicateSharedResourceForOwner(
   if (!isSharedResourceKind(kind)) {
     return { success: false, error: 'Tipo di risorsa non valido.' };
   }
+
+  const rejected = await rejectUnlessAuthenticatedTarget(ownerId);
+  if (rejected) return rejected;
 
   if (kind === 'diary') {
     const { data: source, error } = await supabase

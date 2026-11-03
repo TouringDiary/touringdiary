@@ -8,10 +8,18 @@ import {
   PLATFORM_MESSAGE_TEMPLATE_KEYS,
 } from '../../constants/platformFeatureFlags';
 import { evaluateCachedFeatureFlag } from '../../domain/platformControl/platformFlagCache';
+import { getPricingVersions } from '../../services/dataService';
+import { uploadPublicMedia } from '../../services/mediaService';
 import { submitSponsorRequest } from '../../services/sponsorService';
 import { supabase } from '../../services/supabaseClient';
 import { registerUser } from '../../services/userService';
 import type { User } from '../../types/index';
+import {
+  SPONSOR_COVER_REQUIRED_MESSAGE,
+  sponsorRegistrationFailureMessage,
+  sponsorUploadFailureMessage,
+  validateSponsorBeforeAccount,
+} from './sponsorSubmitGuards';
 
 export interface SponsorFormData {
   companyName: string;
@@ -38,11 +46,23 @@ export interface SponsorFormData {
 interface UseSponsorFormLogicProps {
   user?: User;
   initialType?: PlanType;
+  initialCityId?: string;
+  initialPublicName?: string;
+  initialAddress?: string;
+  initialCategory?: string;
+  initialDescription?: string;
+  sourcePoiId?: string;
 }
 
 export const useSponsorFormLogic = ({
   user,
   initialType = PLAN_TYPES.LOCAL_ACTIVITY,
+  initialCityId = '',
+  initialPublicName = '',
+  initialAddress = '',
+  initialCategory = '',
+  initialDescription = '',
+  sourcePoiId,
 }: UseSponsorFormLogicProps) => {
   const isGuest = !user || user.role === 'guest';
 
@@ -58,13 +78,13 @@ export const useSponsorFormLogic = ({
     contactName: user?.name || '',
     adminEmail: user?.email || '',
     adminPhone: '',
-    publicName: user?.companyName || '',
-    address: user?.city ? `${user.city}, Italia` : '',
-    cityId: '',
-    description: '',
+    publicName: initialPublicName || user?.companyName || '',
+    address: initialAddress || (user?.city ? `${user.city}, Italia` : ''),
+    cityId: initialCityId,
+    description: initialDescription,
+    category: initialCategory,
     website: '',
     openingHours: '',
-    category: '',
     publicPhone: '',
     languages: '',
     licenseNumber: '',
@@ -176,30 +196,24 @@ export const useSponsorFormLogic = ({
       }
     }
 
-    if (!termsAccepted || !privacyAccepted) {
-      setErrorMsg('Devi accettare Termini e Privacy.');
+    const localError = validateSponsorBeforeAccount({
+      termsAccepted,
+      privacyAccepted,
+      hasPlan: Boolean(selectedPlan),
+      isGuest,
+      username: formData.username,
+      password: formData.password,
+      confirmPassword: formData.confirmPassword,
+      coverPresent: coverImage !== null,
+    });
+    if (localError || !coverImage || !selectedPlan) {
+      setErrorMsg(
+        localError ??
+          (!coverImage
+            ? SPONSOR_COVER_REQUIRED_MESSAGE
+            : 'Devi selezionare un piano e una durata.'),
+      );
       return;
-    }
-
-    if (!selectedPlan) {
-      // Aggiunto controllo
-      setErrorMsg('Devi selezionare un piano e una durata.');
-      return;
-    }
-
-    if (isGuest) {
-      if (!formData.username.trim()) {
-        setErrorMsg('Il nome utente è obbligatorio.');
-        return;
-      }
-      if (formData.password.length < 6) {
-        setErrorMsg('La password deve essere di almeno 6 caratteri.');
-        return;
-      }
-      if (formData.password !== formData.confirmPassword) {
-        setErrorMsg('Le password non coincidono.');
-        return;
-      }
     }
 
     setIsSubmitting(true);
@@ -215,7 +229,7 @@ export const useSponsorFormLogic = ({
         });
 
         if (registration.error || !registration.user) {
-          setErrorMsg(registration.error || 'Registrazione fallita.');
+          setErrorMsg(sponsorRegistrationFailureMessage(registration.error));
           return;
         }
 
@@ -237,6 +251,21 @@ export const useSponsorFormLogic = ({
         return;
       }
 
+      const imageUrl = await uploadPublicMedia(coverImage, 'sponsor_covers');
+      if (!imageUrl) {
+        setErrorMsg(sponsorUploadFailureMessage(isGuest));
+        return;
+      }
+
+      const versions = await getPricingVersions();
+      const selectedVersion = versions.find(
+        (version) => version.pricing_version_id === selectedPlan,
+      );
+      const submittedType =
+        selectedVersion && selectedVersion.plan_type in PLAN_TYPES
+          ? (selectedVersion.plan_type as PlanType)
+          : activeType;
+
       const success = await submitSponsorRequest(
         {
           companyName: formData.companyName,
@@ -247,6 +276,12 @@ export const useSponsorFormLogic = ({
           address: formData.address,
           cityId: formData.cityId,
           description: formData.description,
+          publicName: formData.publicName,
+          website: formData.website || undefined,
+          publicPhone: formData.publicPhone || undefined,
+          poiId: sourcePoiId,
+          poiSubCategory: formData.category || undefined,
+          imageUrl,
           licenseNumber: formData.licenseNumber || undefined,
           languages: formData.languages
             ? formData.languages
@@ -255,7 +290,7 @@ export const useSponsorFormLogic = ({
                 .filter(Boolean)
             : undefined,
         },
-        activeType,
+        submittedType,
         selectedPlan,
         submitProfileId,
       );

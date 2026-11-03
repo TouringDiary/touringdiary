@@ -34,13 +34,14 @@ function parseAudiences(values: string[] | null): PlatformAudience[] {
 
 function parseFlagValue(value: Json, valueType: PlatformFlagValueType): boolean | number {
   if (valueType === 'number') {
-    const parsed = typeof value === 'number' ? value : Number(value);
-    if (typeof parsed !== 'number' || Number.isNaN(parsed)) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
       throw new Error(`Invalid number flag value: ${String(value)}`);
     }
-    return parsed;
+    return value;
   }
-  return value === true || value === 'true' || value === 1;
+  if (value === true || value === 'true' || value === 1) return true;
+  if (value === false || value === 'false' || value === 0) return false;
+  throw new Error(`Invalid boolean flag value: ${String(value)}`);
 }
 
 function parseOptionalFlagValue(
@@ -49,11 +50,8 @@ function parseOptionalFlagValue(
 ): boolean | number | null {
   if (value === null || value === undefined) return null;
   if (valueType === 'number') {
-    const parsed = typeof value === 'number' ? value : Number(value);
-    if (typeof parsed !== 'number' || Number.isNaN(parsed)) {
-      return null;
-    }
-    return parsed;
+    if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+    return value;
   }
   if (typeof value === 'boolean') return value;
   if (value === 'true' || value === 1) return true;
@@ -62,7 +60,7 @@ function parseOptionalFlagValue(
 }
 
 /** Drop malformed windows (incl. startsAt >= endsAt) so runtime never sees invalid schedules. */
-function parseSchedules(value: Json): PlatformFlagSchedule[] {
+function parseSchedules(value: Json, valueType: PlatformFlagValueType): PlatformFlagSchedule[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((entry) => {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return [];
@@ -70,9 +68,17 @@ function parseSchedules(value: Json): PlatformFlagSchedule[] {
     if (
       typeof row.id !== 'string' ||
       typeof row.startsAt !== 'string' ||
-      typeof row.endsAt !== 'string' ||
-      (typeof row.value !== 'boolean' && typeof row.value !== 'number')
+      typeof row.endsAt !== 'string'
     ) {
+      return [];
+    }
+    let scheduleValue: boolean | number;
+    if (valueType === 'number') {
+      if (typeof row.value !== 'number' || !Number.isFinite(row.value)) return [];
+      scheduleValue = row.value;
+    } else if (typeof row.value === 'boolean') {
+      scheduleValue = row.value;
+    } else {
       return [];
     }
 
@@ -87,7 +93,7 @@ function parseSchedules(value: Json): PlatformFlagSchedule[] {
         id: row.id,
         startsAt: row.startsAt,
         endsAt: row.endsAt,
-        value: row.value,
+        value: scheduleValue,
         ...(typeof row.enabled === 'boolean' ? { enabled: row.enabled } : {}),
       },
     ];
@@ -125,7 +131,7 @@ export function mapDbFeatureFlagRow(row: {
     supportsSchedule: row.supports_schedule,
     supportsAudience: row.supports_audience,
     manualOverride: parseOptionalFlagValue(row.manual_override, valueType),
-    schedules: parseSchedules(row.schedules),
+    schedules: parseSchedules(row.schedules, valueType),
     audience: parseAudiences(row.audience),
     blockedAudiences: parseAudiences(row.blocked_audiences),
     messageKey: row.message_key,
@@ -348,6 +354,45 @@ export const PLATFORM_FEATURE_FLAG_FALLBACKS: Record<string, PlatformFeatureFlag
     true,
     false,
   ),
+  [PLATFORM_FEATURE_FLAG_KEYS.REFERRAL_PROGRAM]: boolFallback(
+    PLATFORM_FEATURE_FLAG_KEYS.REFERRAL_PROGRAM,
+    'platform',
+    'Porta un Amico',
+    false,
+    'referral_program_disabled',
+    false,
+    false,
+  ),
+  [PLATFORM_FEATURE_FLAG_KEYS.REFERRAL_FLASH]: {
+    key: PLATFORM_FEATURE_FLAG_KEYS.REFERRAL_FLASH,
+    category: 'platform',
+    label: 'Crediti Flash Porta un Amico',
+    valueType: 'number',
+    defaultValue: 15,
+    supportsSchedule: false,
+    supportsAudience: false,
+    manualOverride: null,
+    schedules: [],
+    audience: [],
+    blockedAudiences: [],
+    messageKey: null,
+    auditRequired: true,
+  },
+  [PLATFORM_FEATURE_FLAG_KEYS.REFERRAL_PRO]: {
+    key: PLATFORM_FEATURE_FLAG_KEYS.REFERRAL_PRO,
+    category: 'platform',
+    label: 'Crediti Pro Porta un Amico',
+    valueType: 'number',
+    defaultValue: 5,
+    supportsSchedule: false,
+    supportsAudience: false,
+    manualOverride: null,
+    schedules: [],
+    audience: [],
+    blockedAudiences: [],
+    messageKey: null,
+    auditRequired: true,
+  },
 };
 
 export type PlatformControlServiceDeps = {

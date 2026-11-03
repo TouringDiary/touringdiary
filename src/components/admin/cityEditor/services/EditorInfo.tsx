@@ -33,6 +33,7 @@ export const EditorInfo = ({ currentUser }: EditorInfoProps) => {
   // USE CUSTOM HOOK FOR REGENERATION LOGIC
   const {
     isProcessing,
+    sessionPersistenceFailed,
     showConfirmRegen,
     setShowConfirmRegen,
     processLog,
@@ -56,6 +57,7 @@ export const EditorInfo = ({ currentUser }: EditorInfoProps) => {
         }
         onClose={closeProcessLog}
         isProcessing={isProcessing}
+        sessionPersistenceFailed={sessionPersistenceFailed}
         logs={processLog}
         reports={stepReports}
         cityName={city.name}

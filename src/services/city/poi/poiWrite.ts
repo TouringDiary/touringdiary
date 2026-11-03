@@ -4,8 +4,11 @@
  * RESPONSABILITÀ: Persistenza di PointOfInterest verso Supabase.
  *
  * POST-MF5 / FASE 1 (DEC-P10): save D90 server-side — `save_poi_with_image_assignment`
- * (pois + primary assignment/revoke in transazione). `image_url` nel payload RPC è null;
- * la colonna legacy può restare in DB fino a FASE 2 decommission.
+ * (pois + primary assignment/revoke in transazione).
+ * `PoiUpsertPayload.image_url` è string: il client invia `''`.
+ * La RPC `20261001220000` sostituisce quel campo con JSON null e scrive
+ * `pois.image_url = NULL` sia in INSERT sia in ON CONFLICT UPDATE.
+ * La colonna legacy non resta valorizzata. L'immagine primaria è `p_image_url`.
  */
 
 import type { PoiCategory, PointOfInterest } from '../../../types/index';
@@ -19,8 +22,10 @@ import {
 import { sanitizeMediaStatus } from '../../../utils/media';
 import { parseStorageLocationFromPublicUrl } from '../../../utils/storagePathFromPublicUrl';
 import { mf2Rpc } from '../../reports/mf2DbClient';
+import { supabase } from '../../supabaseClient';
 import { clearCacheKey, invalidateCityCache } from '../cityCache';
 import { evaluateAndUpdateCityStatus } from '../cityUpdateService';
+import { classifyClientPoiId } from './poiIdClassification';
 
 const SAVE_POI_WITH_IMAGE_RPC = 'save_poi_with_image_assignment';
 /** RPC introdotta in 20260923153000; firma con p_skip_primary_image_update in 20260928210000. */
@@ -106,16 +111,41 @@ export type SaveSinglePoiOptions = {
   primaryImage?: SaveSinglePoiPrimaryImageMode;
 };
 
+function allocatePoiId(): string {
+  return `poi_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+/**
+ * Un ID canonico resta invariato e non interroga `pois`.
+ * Un prefisso temporaneo già presente resta invariato, così un nuovo salvataggio non crea un duplicato.
+ * Se la riga manca, o l'id restituito non coincide con quello chiesto, si assegna un id nuovo.
+ * Un errore della SELECT interrompe il salvataggio prima della RPC.
+ */
+export async function resolvePersistedPoiId(rawId: string | undefined): Promise<string> {
+  const trimmed = rawId?.trim() ?? '';
+  const kind = classifyClientPoiId(trimmed);
+  if (kind === 'canonical') return trimmed;
+  if (trimmed.length > 0) {
+    const { data, error } = await supabase
+      .from('pois')
+      .select('id')
+      .eq('id', trimmed)
+      .maybeSingle();
+    if (error) {
+      throw new Error(`[saveSinglePoi] Verifica id POI non riuscita: ${error.message}`);
+    }
+    if (data?.id === trimmed) return trimmed;
+  }
+  return allocatePoiId();
+}
+
 export const saveSinglePoi = async (
   poi: PointOfInterest,
   cityId: string,
   currentUser?: User,
   options?: SaveSinglePoiOptions,
 ): Promise<void> => {
-  const realId =
-    poi.id && !poi.id.startsWith('temp_')
-      ? poi.id
-      : `poi_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const realId = await resolvePersistedPoiId(poi.id);
 
   const now = new Date().toISOString();
   const authorName = currentUser?.name || 'Sistema';
@@ -219,19 +249,6 @@ export const saveSinglePoi = async (
 
   invalidateCityCache(cityId);
   clearCacheKey(`pois_multi_`);
-
-  const onCreateIdPrefixes = ['temp_', 'draft_', 'audit_', 'top_tier_'] as const;
-  const shouldRunOnCreateDiscovery =
-    !poi.id?.trim() ||
-    onCreateIdPrefixes.some(
-      (prefix) => realId.startsWith(prefix) || (poi.id ?? '').startsWith(prefix),
-    );
-  if (shouldRunOnCreateDiscovery) {
-    const { schedulePoiRealImageDiscovery } = await import(
-      '../../poi/poiRealImageDiscoveryService'
-    );
-    schedulePoiRealImageDiscovery(realId, cityId, 'on_create', poi.name);
-  }
 
   evaluateAndUpdateCityStatus(cityId).catch((err) =>
     console.error(`Errore ricalcolo stato città ${cityId}:`, err),

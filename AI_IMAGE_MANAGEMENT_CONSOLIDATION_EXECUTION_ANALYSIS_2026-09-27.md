@@ -1,6 +1,10 @@
 # Image Management — Analisi di esecuzione (consolidamento)
 
-**Source of Truth documentale (BIBBIA operativa pre-sviluppo):** questo file + `AI_IMAGE_MANAGEMENT_CONSOLIDATION_DEEP_ANALYSIS_2026-09-27_v5.md` + `AI_IMAGE_MANAGEMENT_MASTER_PLAN.md` (Appendice G–I). Audit §32–§37.
+> **2026-10-11 — questo file non è più lo stato del repository.** Resta il dettaglio delle decisioni e dei piani al 2026-09-27. Stato del codice e gap: `AI_IMAGE_MANAGEMENT_REQUIREMENTS_RECONCILIATION.md`. Decisioni approvate, testo da non riscrivere: `AI_IMAGE_MANAGEMENT_MASTER_PLAN.md`.
+
+**Ruolo:** analisi storica al 2026-09-27. Conserva il dettaglio COSA/COME/TEST di quella data. Non è il registro del delta.  
+**Decisioni:** `AI_IMAGE_MANAGEMENT_MASTER_PLAN.md`. **Delta:** `AI_IMAGE_MANAGEMENT_REQUIREMENTS_RECONCILIATION.md`.  
+**Storico, non vigente:** fino al 2026-10-10 questo file si chiamava bibbia operativa insieme al deep analysis e alle Appendici G–I. Quella istruzione non indica più lo stato corrente. Dove il corpo dice «non implementata» o «pronta per sviluppo», è lo stato del 2026-09-27.
 
 **Data ultimo aggiornamento:** 2026-09-27 (§37 — specifiche tecniche definitive)  
 **Tipo:** analisi, ricostruzione flussi, pianificazione — **nessuna implementazione**  
@@ -19,6 +23,8 @@ Etichetta: **BLOCCO / DECISIONE DA CONFERMARE**.
 ---
 
 ## 1. Executive Summary
+
+> **Storico al 2026-09-27.** Le frasi «non implementata» di questo file descrivono quel giorno. Una parte del codice è successiva. Non usare questo file come stato del repository. Registro al 2026-10-11: `AI_IMAGE_MANAGEMENT_REQUIREMENTS_RECONCILIATION.md`. Il testo delle decisioni non si modifica da qui.
 
 Image Management (MF2–MF5) **operativo** su primary Persona/POI/Patrono (D90); backfill primary **chiuso** (scope script). **Audit VII (2026-09-27):** decisioni prodotto **consolidate in §32** — **non riaprire** merge survivor-only, D-22 cascata, Sponsor min/max lifecycle, segnalazioni=`content_reports`, verify AI separata, city delete admin_all, AI config per-sezione, Safe-Art autonomo. **Priorità POI D-22** — **decisa, non implementata** (§32.2). **Sponsor** quote §32.3 — **decise, assenti** in codice. **Merge:** **INT-MERGE-IMG-01** unico fix (SQL trasferisce victim oggi). **Wikimedia:** motore unico `commonsDownloadPipeline` — POI/Patrono devono **riusarlo** (§32.5). **Segnalazioni:** badge legacy+verify **mischiati** in dashboard (§32.8). **Applica Header:** residuo probabile, consumer public home **assente** (§32.13). **INT-13:** **APPROVATO PER RIMOZIONE** (Audit VIII §34.1) — non ancora rimosso in codice. **Safe-Art DB:** **7 chiavi** recuperabili (§33.1). **Applica Header:** decommission **approvato** — sequenza §35.2 dopo scollegamento Magic Add. **Magic Add:** **DECISIONE CHIUSA** — resta attivo; **non** assegna più foto città né legge `global_settings.hero_image` (§35.1). **Notifica Sponsor:** testo definitivo + anteprime + raggruppamento per operazione (§34.4, §35.3). **Fase decisionale:** **CHIUSA**. **Bibbia operativa §37:** POI discovery + toggle Wikimedia + link Commons tab Media + City delete spec; §36 per altri INT.
 

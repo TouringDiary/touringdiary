@@ -1,7 +1,10 @@
 # Image Management â€” Final Closure Plan + Audit & Decision Log
 
-> **Tipo documento:** registro operativo ufficiale (non Master Plan).
-> **Regola:** nessuna modifica DB/codice senza approvazione esplicita e voce aggiornata qui.
+> **Storico — ultimo aggiornamento interno 2026-09-23, stato allora NON CHIUSO.** Non è il registro dello scostamento al 2026-10-11. Quello è `AI_IMAGE_MANAGEMENT_REQUIREMENTS_RECONCILIATION.md`. Le decisioni approvate restano in `AI_IMAGE_MANAGEMENT_MASTER_PLAN.md`.
+
+> **Ruolo:** piano e registro di chiusura al 2026-09-23. Storico. Non è il registro del delta.  
+> **Decisioni:** `AI_IMAGE_MANAGEMENT_MASTER_PLAN.md`. **Delta:** `AI_IMAGE_MANAGEMENT_REQUIREMENTS_RECONCILIATION.md`.  
+> **Storico, non vigente:** la regola «nessuna modifica senza voce aggiornata qui» e la dicitura «registro operativo ufficiale» valevano per quel piano. Non si aggiorna più questo file per lo stato corrente. «NON CHIUSO», «FASE 2 non concessa» e la matrice Source of Truth più sotto sono lo stato del 2026-09-23.
 
 **Ultimo aggiornamento:** 2026-09-23 (FASE 1 â€” allineamento registro DB/G05/STEP 3â€“4 + evidenze F1-1â€¦F1-5)
 **Stato chiusura globale:** **NON CHIUSO**
@@ -498,7 +501,9 @@ Tutte **obbligatorie**:
 
 ---
 
-## Source of Truth Matrix (finale)
+## Source of Truth Matrix (finale al 2026-09-23, non vigente)
+
+La tabella sotto è la fotografia di quel giorno. Non è il registro del delta e non descrive il resolver D-22 né la City Hero di ottobre.
 
 | Entity | SoT attuale display | SoT definitivo | Read attuale | Write attuale | Read def. | Write def. | Fallback | Dual-write | D90 | Migrazione |
 |--------|---------------------|----------------|--------------|---------------|-----------|------------|----------|------------|-----|------------|

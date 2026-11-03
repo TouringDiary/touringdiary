@@ -2,14 +2,10 @@
 
 > **Ultimo aggiornamento:** 2026-09-16 (D72 patron_editorial_status; PatronSaintModal gate MF1; §42.1 media_assets)
 
-> ## ⚠️ REGOLA OBBLIGATORIA — LETTURA CONGIUNTA
+> **Ruolo:** perimetro tecnico della Macrofase 1, aggiornato al 2026-09-16. Non è un registro del delta e non introduce decisioni.  
+> **Decisioni:** `AI_IMAGE_MANAGEMENT_MASTER_PLAN.md`. **Delta:** `AI_IMAGE_MANAGEMENT_REQUIREMENTS_RECONCILIATION.md`.
 >
-> **PRIMA DI QUALSIASI SVILUPPO** consultare **insieme**:
-> 1. `AI_IMAGE_MANAGEMENT_MASTER_PLAN.md`
-> 2. `AI_IMAGE_MANAGEMENT_AUDIT.md`
-> 3. **`AI_IMAGE_MANAGEMENT_MACROFASE_1_FILES.md`**
->
-> **Workflow:** leggere i tre documenti → **progettazione tecnica MF1** → approvazione Paolo → verificare DB/RPC/RLS/Storage → **SVILUPPO** → **TEST** → E2E MF1. Solo dopo TEST accettabile → Macrofase 2.
+> **Storico, non vigente:** fino al 2026-10-10 lo sviluppo MF1 chiedeva di leggere insieme Master Plan, Audit e questo file, poi progettazione, approvazione, DB e solo dopo lo sviluppo. Quella sequenza non è più l’istruzione operativa. Il perimetro sotto resta documentazione della macrofase.
 
 ---
 

@@ -2,9 +2,11 @@
 
 > **Ultimo aggiornamento:** 2026-09-19 (D90 / §42.16 atomicità post-MF5; Q10 invariato)
 
-> ## ⚠️ REGOLA OBBLIGATORIA — LETTURA CONGIUNTA
+> **Ruolo:** perimetro tecnico della Macrofase 5, aggiornato al 2026-09-19. Non è un registro del delta e non introduce decisioni.  
+> **Decisioni:** `AI_IMAGE_MANAGEMENT_MASTER_PLAN.md`. **Delta:** `AI_IMAGE_MANAGEMENT_REQUIREMENTS_RECONCILIATION.md`.  
+> La matrice `docs/testing/IMAGE_MANAGEMENT_E2E_MATRIX.md` documenta verifiche. Un PASS di quella matrice, per la sua stessa legenda, è un controllo statico sul codice, non un E2E eseguito.
 >
-> Master Plan + Audit + **questo file**. MF5 **solo dopo TEST MF4.**
+> **Storico, non vigente:** «MF5 solo dopo TEST MF4» e la lettura congiunta con l’audit erano l’istruzione di quella data. Non sono lo stato operativo corrente.
 
 ---
 

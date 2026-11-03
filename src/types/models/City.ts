@@ -264,25 +264,28 @@ export interface CityEvent {
   orderIndex?: number;
 }
 
-export type CityServiceType =
-  | 'airport'
-  | 'train'
-  | 'bus'
-  | 'taxi'
-  | 'maritime'
-  | 'emergency'
-  | 'pharmacy'
-  | 'other'
-  | 'transport'
-  | 'info'
-  | 'hospital'
-  | 'police'
-  | 'fire'
-  | 'atm'
-  | 'post'
-  | 'luggage'
-  | 'water'
-  | 'consulate';
+export const CITY_SERVICE_TYPE_VALUES = [
+  'airport',
+  'train',
+  'bus',
+  'taxi',
+  'maritime',
+  'emergency',
+  'pharmacy',
+  'other',
+  'transport',
+  'info',
+  'hospital',
+  'police',
+  'fire',
+  'atm',
+  'post',
+  'luggage',
+  'water',
+  'consulate',
+] as const;
+
+export type CityServiceType = (typeof CITY_SERVICE_TYPE_VALUES)[number];
 
 export interface CityService {
   id: string;
@@ -416,4 +419,7 @@ export interface CityDetails extends CitySummary {
    * Città aggregate nel raggio (nav Around Me). Solo id+name — non CitySummary completo.
    */
   aggregatedCities?: ReadonlyArray<{ id: string; name: string }>;
+
+  /** Raggio km di Around Me. Presente solo sulla città virtuale around_me. */
+  explorationRadiusKm?: number;
 }

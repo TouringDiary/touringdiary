@@ -1,7 +1,12 @@
 import { AlertTriangle, CheckCircle } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { deleteUser, getAllUsers, refreshUsersCache, updateUser } from '../../services/userService';
-import type { User, UserRole, UserStatus } from '../../types/users';
+import { creatableRolesFor } from '../../domain/admin/creatableAccountRoles';
+import {
+  deleteAdminUser,
+  fetchAdminProfiles,
+  setAdminUserStatus,
+} from '../../services/userService';
+import type { User, UserRole } from '../../types/users';
 import { CreateUserModal } from './userManager/CreateUserModal';
 import { DeleteUserModal } from './userManager/DeleteUserModal';
 import { EditUserModal } from './userManager/EditUserModal';
@@ -43,8 +48,7 @@ export const AdminUserManager = ({ currentUser, onUserUpdate }: AdminUserManager
     const loadUsers = async () => {
       setIsLoading(true);
       try {
-        await refreshUsersCache();
-        const freshUsers = getAllUsers();
+        const freshUsers = await fetchAdminProfiles();
         if (Array.isArray(freshUsers)) {
           setUsers(freshUsers);
         } else {
@@ -63,8 +67,7 @@ export const AdminUserManager = ({ currentUser, onUserUpdate }: AdminUserManager
   const handleRefreshList = async () => {
     setIsLoading(true);
     try {
-      await refreshUsersCache();
-      const freshUsers = getAllUsers();
+      const freshUsers = await fetchAdminProfiles();
       setUsers(freshUsers || []);
     } catch (e) {
       console.error('Errore sync utenti', e);
@@ -83,11 +86,7 @@ export const AdminUserManager = ({ currentUser, onUserUpdate }: AdminUserManager
     return true;
   };
 
-  const getCreatableRoles = (): UserRole[] => {
-    if (currentUser.role === 'admin_all') return ['user', 'business', 'admin_limited', 'admin_all'];
-    if (currentUser.role === 'admin_limited') return ['user', 'business', 'admin_limited'];
-    return [];
-  };
+  const getCreatableRoles = (): UserRole[] => creatableRolesFor(currentUser.role);
 
   const handleCreateSuccess = async (name: string) => {
     await handleRefreshList();
@@ -110,23 +109,24 @@ export const AdminUserManager = ({ currentUser, onUserUpdate }: AdminUserManager
       return;
     }
 
-    const newStatus: UserStatus = user.status === 'active' ? 'suspended' : 'active';
-    const updatedUser: User = { ...user, status: newStatus };
+    const newStatus: 'active' | 'suspended' = user.status === 'active' ? 'suspended' : 'active';
 
     setIsLoading(true);
-
-    await updateUser(updatedUser);
-
-    await handleRefreshList();
-
-    if (onUserUpdate && updatedUser.id === currentUser.id) {
-      onUserUpdate(updatedUser);
+    try {
+      await setAdminUserStatus(user.id, newStatus);
+      await handleRefreshList();
+      if (onUserUpdate && user.id === currentUser.id) {
+        onUserUpdate({ ...user, status: newStatus });
+      }
+      showToast(
+        `Utente ${user.name} ${newStatus === 'active' ? 'riattivato' : 'sospeso'}`,
+        'success',
+      );
+    } catch (e: unknown) {
+      showToast(e instanceof Error ? e.message : 'Aggiornamento utente non riuscito.', 'error');
+    } finally {
+      setIsLoading(false);
     }
-
-    showToast(
-      `Utente ${user.name} ${newStatus === 'active' ? 'riattivato' : 'sospeso'}`,
-      'success',
-    );
   };
 
   const confirmDelete = async () => {
@@ -135,7 +135,7 @@ export const AdminUserManager = ({ currentUser, onUserUpdate }: AdminUserManager
     setIsDeleting(true);
 
     try {
-      await deleteUser(deleteTarget.id);
+      await deleteAdminUser(deleteTarget.id);
 
       await handleRefreshList();
 

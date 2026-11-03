@@ -30,3 +30,9 @@ export async function resolveAuthenticatedUserId(
 
   return null;
 }
+
+/** Token della sessione corrente, se c'è. Non lancia se l'utente è anonimo. */
+export async function getOptionalAccessToken(): Promise<string | null> {
+  const { data } = await supabase.auth.getSession();
+  return data.session?.access_token ?? null;
+}

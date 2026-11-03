@@ -19,7 +19,7 @@ import { type ChangeEvent, useEffect, useRef, useState } from 'react';
 import { logCommunicationAsync } from '../../../services/communicationService';
 import { uploadPublicMedia } from '../../../services/mediaService';
 import { addNotification } from '../../../services/notificationService';
-import { refreshUsersCache } from '../../../services/userService';
+import { fetchAdminProfiles } from '../../../services/userService';
 import type { User as UserType } from '../../../types/users';
 import { compressImage, dataURLtoFile } from '../../../utils/common';
 import { AiChatAssistant } from './AiChatAssistant';
@@ -134,7 +134,7 @@ export const CommsComposer = ({ onSent, showToast, initialDraft }: CommsComposer
     const loadUsers = async () => {
       setIsLoadingUsers(true);
       try {
-        const freshUsers = await refreshUsersCache();
+        const freshUsers = await fetchAdminProfiles();
         if (!cancelled) setUsersList(freshUsers);
       } catch {
         if (!cancelled) showToast('Errore caricamento lista utenti', 'error');

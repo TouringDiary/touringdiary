@@ -139,9 +139,15 @@ export interface StagingPoi {
 
 // --- CITY DELETION OPTIONS ---
 export interface CityDeleteOptions {
-  keepUserPhotos: boolean; // Mantieni foto caricate dagli utenti (city_id invariato)
-  keepPOIs: boolean; // Mantieni POI live (city_id invariato)
-  keepPeople: boolean; // Mantieni personaggi famosi (city_id invariato)
+  keepCommunityPhotos: boolean;
+  keepPatronPhotos: boolean;
+  keepPeople: boolean;
+  keepPOIs: boolean;
+  keepShops: boolean;
+  keepEvents: boolean;
+  keepServices: boolean;
+  keepGuides: boolean;
+  keepOperators: boolean;
 }
 
 // --- GLOBAL SETTINGS ---

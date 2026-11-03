@@ -1,12 +1,4 @@
-import {
-  Book,
-  Globe,
-  LayoutList,
-  Map as MapIcon,
-  Microscope,
-  Trash2,
-  Wand2,
-} from 'lucide-react';
+import { Book, Globe, LayoutList, Map as MapIcon, Microscope, Trash2, Wand2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useCityGenerator } from '../../hooks/useCityGenerator';
 import { useCityList } from '../../hooks/useCityList';
@@ -202,6 +194,7 @@ export const CitiesManager = ({ onEdit, currentUser }: CitiesManagerProps) => {
           onClearSession={generator.isRecovered ? handleClearSessionRequest : undefined}
           isProcessing={generator.isProcessing}
           isRecovered={generator.isRecovered}
+          sessionPersistenceFailed={generator.sessionPersistenceFailed}
           logs={generator.processLog}
           reports={generator.stepReports}
           cityName={processingCityName}

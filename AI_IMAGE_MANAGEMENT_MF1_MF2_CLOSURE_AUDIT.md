@@ -1,8 +1,12 @@
 # AI Image Management — MF1 + MF2 Closure Audit (post-correzioni)
 
+> **Ruolo:** audit storico del 2026-09-18, verifica statica sul codice di allora. Non è il registro del delta.  
+> **Decisioni:** `AI_IMAGE_MANAGEMENT_MASTER_PLAN.md`. **Delta:** `AI_IMAGE_MANAGEMENT_REQUIREMENTS_RECONCILIATION.md`.  
+> Il verdetto «codice pronto per chiusura» e «P0 implementati» è di quella data e di quella verifica statica. Non è un E2E e non è lo stato operativo del 2026-10-11. Il file stesso lasciava aperti migration remota, smoke browser e `npm run check`.
+
 **Data:** 2026-09-18  
 **Tipo:** audit + implementazione P0; verifica statica codice  
-**Criterio:** risultato finale Master Plan — **non** sequenza storica macrofasi
+**Criterio di allora:** risultato finale Master Plan — **non** sequenza storica macrofasi
 
 ---
 
@@ -180,6 +184,8 @@ Nessuna anticipazione distruttiva di cutover o drop legacy.
 ---
 
 # 8. DECISIONE OPERATIVA
+
+La sequenza «prima di avviare MF3» è l’istruzione del 2026-09-18. Non è il gate operativo del 2026-10-11. Il delta corrente è `AI_IMAGE_MANAGEMENT_REQUIREMENTS_RECONCILIATION.md`.
 
 ## Completato in codice
 

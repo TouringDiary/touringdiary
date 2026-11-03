@@ -1,6 +1,7 @@
 import type { DatabaseCityInsert, Json } from '../../types/database';
 import type { AiZoneSuggestion, CityDeleteOptions } from '../../types/index';
-import { orphanCityStaging, reclaimStagingByCityName } from '../stagingService';
+import type { Database } from '../../types/supabase';
+import { reclaimStagingByCityName } from '../stagingService';
 import { supabase } from '../supabaseClient';
 import { ensureZoneExists } from '../zoneService';
 import { clearCacheKey, invalidateCityCache } from './cityCache';
@@ -12,13 +13,31 @@ const throwOnError = (error: { message: string } | null | undefined, context: st
   }
 };
 
-type CityLifecycleRpcName = 'delete_city_admin' | 'relink_orphaned_city_content';
+type DeleteCityAdminArgs = Database['public']['Functions']['delete_city_admin']['Args'];
+type RelinkOrphanedCityContentArgs =
+  Database['public']['Functions']['relink_orphaned_city_content']['Args'];
 
-function cityLifecycleRpc(name: CityLifecycleRpcName, args: Record<string, unknown>) {
-  const client = supabase as unknown as {
-    rpc: (rpcName: string, params: Record<string, unknown>) => ReturnType<(typeof supabase)['rpc']>;
-  };
-  return client.rpc(name, args);
+type CityLifecycleCall =
+  | { name: 'delete_city_admin'; args: DeleteCityAdminArgs }
+  | { name: 'relink_orphaned_city_content'; args: RelinkOrphanedCityContentArgs };
+
+const cityDeleteOptionsJson = (options: CityDeleteOptions): Json => ({
+  keepCommunityPhotos: options.keepCommunityPhotos,
+  keepPatronPhotos: options.keepPatronPhotos,
+  keepPeople: options.keepPeople,
+  keepPOIs: options.keepPOIs,
+  keepShops: options.keepShops,
+  keepEvents: options.keepEvents,
+  keepServices: options.keepServices,
+  keepGuides: options.keepGuides,
+  keepOperators: options.keepOperators,
+});
+
+function cityLifecycleRpc(call: CityLifecycleCall) {
+  if (call.name === 'delete_city_admin') {
+    return supabase.rpc(call.name, call.args);
+  }
+  return supabase.rpc(call.name, call.args);
 }
 
 function escapeLikePattern(str: string): string {
@@ -34,8 +53,9 @@ export const reclaimOrphanedItems = async (cityId: string, cityName: string) => 
   throwOnError(cityMetaError, 'select city for reclaim failed');
 
   if (cityMeta?.status === 'deleted_orphan') {
-    const { error: relinkCityError } = await cityLifecycleRpc('relink_orphaned_city_content', {
-      p_city_id: cityId,
+    const { error: relinkCityError } = await cityLifecycleRpc({
+      name: 'relink_orphaned_city_content',
+      args: { p_city_id: cityId },
     });
     throwOnError(relinkCityError, 'relink_orphaned_city_content failed');
   }
@@ -43,19 +63,27 @@ export const reclaimOrphanedItems = async (cityId: string, cityName: string) => 
   // 0. RECLAIM STAGING OSM
   await reclaimStagingByCityName(cityName, cityId);
 
-  const escapedCityName = escapeLikePattern(cityName);
+  const escapedCityName = escapeLikePattern(cityName.trim());
+  const { data: sameNameCities, error: sameNameError } = await supabase
+    .from('cities')
+    .select('id')
+    .ilike('name', escapedCityName);
+  throwOnError(sameNameError, 'select cities by name failed');
+  const cityNameIsUnique = (sameNameCities?.length ?? 0) <= 1;
 
   // 1. RECLAIM FOTO (Preserve status/moderation state, do not overwrite location_name, conservative exact match)
-  const { error: photoError } = await supabase
-    .from('photo_submissions')
-    .update({
-      city_id: cityId,
-      updated_at: new Date().toISOString(),
-    })
-    .is('city_id', null)
-    .ilike('location_name', escapedCityName)
-    .select('id');
-  throwOnError(photoError, 'reclaim photo_submissions failed');
+  if (cityNameIsUnique) {
+    const { error: photoError } = await supabase
+      .from('photo_submissions')
+      .update({
+        city_id: cityId,
+        updated_at: new Date().toISOString(),
+      })
+      .is('city_id', null)
+      .ilike('location_name', escapedCityName)
+      .select('id');
+    throwOnError(photoError, 'reclaim photo_submissions failed');
+  }
 
   // 3. RECLAIM SHOPS: removed as shops.city_id is NOT NULL (no orphans exist)
 
@@ -66,25 +94,27 @@ export const reclaimOrphanedItems = async (cityId: string, cityName: string) => 
   });
   throwOnError(relinkError, 'relink_orphaned_sponsors_to_city failed');
 
-  // 5. RECLAIM POI (Conservative match requiring a comma separator before city name to avoid false positives)
-  const { error: poisError } = await supabase
-    .from('pois')
-    .update({ city_id: cityId })
-    .is('city_id', null)
-    .ilike('address', `%, ${escapedCityName}%`);
-  throwOnError(poisError, 'reclaim pois failed');
+  // 5. RECLAIM POI. Il nome città chiude l'indirizzo (`via, 1 - Città` oppure `..., Città`).
+  if (cityNameIsUnique) {
+    const addressSuffix = (separator: string): string =>
+      `"%${separator}${escapedCityName.replaceAll('"', '""')}"`;
+    const { error: poisError } = await supabase
+      .from('pois')
+      .update({ city_id: cityId })
+      .is('city_id', null)
+      .or(`address.ilike.${addressSuffix(', ')},address.ilike.${addressSuffix(' - ')}`);
+    throwOnError(poisError, 'reclaim pois failed');
+  }
 };
 
 export const deleteCity = async (
   cityId: string,
   options: CityDeleteOptions,
-  cityName: string,
+  _cityName: string,
 ): Promise<void> => {
-  await orphanCityStaging(cityId, cityName);
-
-  const { error } = await cityLifecycleRpc('delete_city_admin', {
-    p_city_id: cityId,
-    p_options: options,
+  const { error } = await cityLifecycleRpc({
+    name: 'delete_city_admin',
+    args: { p_city_id: cityId, p_options: cityDeleteOptionsJson(options) },
   });
   throwOnError(error, 'delete_city_admin failed');
 
@@ -187,7 +217,7 @@ export const importRegionalData = async (
               admin_region: adminRegion,
               zone: zone.name,
               status: 'draft',
-              image_url: 'https://images.unsplash.com/photo-1596825205486-3c36957b9fba?q=80&w=1200',
+              image_url: null,
               visitors: city.visitors,
               coords_lat: null,
               coords_lng: null,

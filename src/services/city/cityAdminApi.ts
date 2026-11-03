@@ -1,3 +1,5 @@
+import { getOptionalAccessToken } from '@/services/auth/authIdentity';
+
 type AdminApiResult<T> = {
   success?: boolean;
   error?: string;
@@ -13,9 +15,13 @@ export const callCityAdminApi = async <T>(
 ): Promise<T> => {
   let response: Response;
   try {
+    const token = await getOptionalAccessToken();
     response = await fetch(`${import.meta.env.VITE_API_URL}/api/admin${path}`, {
       method,
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
       body: body !== undefined ? JSON.stringify(body) : undefined,
       cache: 'no-store',
       signal: AbortSignal.timeout(ADMIN_API_TIMEOUT_MS),

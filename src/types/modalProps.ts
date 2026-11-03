@@ -44,6 +44,7 @@ export type ModalPropsBag = {
 
   // Admin / sponsor
   sponsorType?: PlanType;
+  sponsorPublicName?: string;
   /** Chiave usata da MainLayout / city tabs (distinta da PlanType). */
   sponsorTier?: string;
 

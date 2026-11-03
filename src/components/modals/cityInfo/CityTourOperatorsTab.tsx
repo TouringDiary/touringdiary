@@ -33,7 +33,7 @@ interface Props {
   isMobile: boolean;
   setMobileView: (view: 'menu' | 'content') => void;
   mobileView?: 'menu' | 'content';
-  onSuggestEdit?: (name: string) => void;
+  onSuggestEdit?: (name: string, kind?: 'guide' | 'operator') => void;
 }
 
 function operatorHasId(operator: CityTourOperator): boolean {
@@ -270,10 +270,10 @@ export const CityTourOperatorsTab = ({
           {!operator.isSponsored && onSuggestEdit && (
             <button
               type="button"
-              onClick={() => onSuggestEdit(operator.name)}
+              onClick={() => onSuggestEdit(operator.name, 'operator')}
               className="flex items-center gap-2 text-[10px] font-bold uppercase text-indigo-400 hover:text-white transition-colors border border-indigo-500/30 px-3 py-1.5 rounded-lg hover:bg-indigo-900/20"
             >
-              <Flag className="w-3 h-3" /> Sei il proprietario? Rivendica
+              <Flag className="w-3 h-3" /> Sei il proprietario? Diventa Sponsor
             </button>
           )}
         </div>

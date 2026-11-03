@@ -4546,9 +4546,12 @@ export type Database = {
           owner_id: string | null
           partner_logs: Json | null
           poi_category: string | null
+          poi_id: string | null
           poi_sub_category: string | null
           pricing_version_id: string | null
           profile_id: string | null
+          public_name: string | null
+          public_phone: string | null
           rejection_reason: string | null
           requester_email: string | null
           requester_name: string | null
@@ -4559,6 +4562,7 @@ export type Database = {
           tier: string | null
           type: string | null
           vat_number: string | null
+          website: string | null
         }
         Insert: {
           address?: string | null
@@ -4579,9 +4583,12 @@ export type Database = {
           owner_id?: string | null
           partner_logs?: Json | null
           poi_category?: string | null
+          poi_id?: string | null
           poi_sub_category?: string | null
           pricing_version_id?: string | null
           profile_id?: string | null
+          public_name?: string | null
+          public_phone?: string | null
           rejection_reason?: string | null
           requester_email?: string | null
           requester_name?: string | null
@@ -4592,6 +4599,7 @@ export type Database = {
           tier?: string | null
           type?: string | null
           vat_number?: string | null
+          website?: string | null
         }
         Update: {
           address?: string | null
@@ -4612,9 +4620,12 @@ export type Database = {
           owner_id?: string | null
           partner_logs?: Json | null
           poi_category?: string | null
+          poi_id?: string | null
           poi_sub_category?: string | null
           pricing_version_id?: string | null
           profile_id?: string | null
+          public_name?: string | null
+          public_phone?: string | null
           rejection_reason?: string | null
           requester_email?: string | null
           requester_name?: string | null
@@ -4625,6 +4636,7 @@ export type Database = {
           tier?: string | null
           type?: string | null
           vat_number?: string | null
+          website?: string | null
         }
         Relationships: [
           {
@@ -4697,6 +4709,8 @@ export type Database = {
           poi_sub_category: string | null
           pricing_version_id: string | null
           profile_id: string | null
+          /** Allineamento locale a 20261101194500. Non rigenerato dal database remoto. */
+          region_id: string | null
           rejection_reason: string | null
           request_id: string | null
           shop_id: string | null
@@ -4732,6 +4746,8 @@ export type Database = {
           poi_sub_category?: string | null
           pricing_version_id?: string | null
           profile_id?: string | null
+          /** Allineamento locale a 20261101194500. Non rigenerato dal database remoto. */
+          region_id?: string | null
           rejection_reason?: string | null
           request_id?: string | null
           shop_id?: string | null
@@ -4767,6 +4783,8 @@ export type Database = {
           poi_sub_category?: string | null
           pricing_version_id?: string | null
           profile_id?: string | null
+          /** Allineamento locale a 20261101194500. Non rigenerato dal database remoto. */
+          region_id?: string | null
           rejection_reason?: string | null
           request_id?: string | null
           shop_id?: string | null
@@ -4881,6 +4899,13 @@ export type Database = {
             columns: ["shop_id"]
             isOneToOne: false
             referencedRelation: "shops"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "sponsors_region_id_fkey"
+            columns: ["region_id"]
+            isOneToOne: false
+            referencedRelation: "regions"
             referencedColumns: ["id"]
           },
         ]
@@ -7510,6 +7535,10 @@ export type Database = {
       promote_staging_poi_to_live: {
         Args: { p_poi: Json; p_staging_id: string }
         Returns: boolean
+      }
+      copy_personal_diary_for_caller: {
+        Args: { p_owner_id: string; p_source_diary_id: string; p_title?: string }
+        Returns: string
       }
       publish_diary_to_community: {
         Args: { p_source_diary_id: string }

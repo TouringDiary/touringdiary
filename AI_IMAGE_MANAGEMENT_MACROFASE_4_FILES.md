@@ -2,9 +2,10 @@
 
 > **Ultimo aggiornamento:** 2026-09-16
 
-> ## ⚠️ REGOLA OBBLIGATORIA — LETTURA CONGIUNTA
+> **Ruolo:** perimetro tecnico della Macrofase 4, aggiornato al 2026-09-16. Non è un registro del delta e non introduce decisioni.  
+> **Decisioni:** `AI_IMAGE_MANAGEMENT_MASTER_PLAN.md`. **Delta:** `AI_IMAGE_MANAGEMENT_REQUIREMENTS_RECONCILIATION.md`.
 >
-> Master Plan + Audit + **questo file**. MF4 **solo dopo TEST MF3.**
+> **Storico, non vigente:** «MF4 solo dopo TEST MF3» e la lettura congiunta con l’audit erano l’istruzione di quella data. Non sono lo stato operativo corrente.
 
 ---
 

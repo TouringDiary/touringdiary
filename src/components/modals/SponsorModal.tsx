@@ -1,5 +1,5 @@
 import { Store } from 'lucide-react';
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { CloseButton } from '@/components/ui/controls/CloseButton';
 import { Z_MODAL, Z_OVERLAY } from '@/constants/zIndex';
@@ -23,13 +23,33 @@ interface SponsorModalProps {
   onClose: () => void;
   user?: UserType;
   initialType?: PlanType;
+  initialPlanType?: PlanType;
+  initialCityId?: string;
+  initialPublicName?: string;
+  initialAddress?: string;
+  initialCategory?: string;
+  initialDescription?: string;
+  sourcePoiId?: string;
+  onReportError?: () => void;
 }
 
-export const SponsorModal = ({ isOpen, onClose, user, initialType }: SponsorModalProps) => {
+export const SponsorModal = ({
+  isOpen,
+  onClose,
+  user,
+  initialType,
+  initialPlanType,
+  initialCityId,
+  initialPublicName,
+  initialAddress,
+  initialCategory,
+  initialDescription,
+  sourcePoiId,
+  onReportError,
+}: SponsorModalProps) => {
   const {
     step,
     activeType,
-    selectedPlan,
     formData,
     isSubmitting,
     errorMsg,
@@ -50,6 +70,12 @@ export const SponsorModal = ({ isOpen, onClose, user, initialType }: SponsorModa
   } = useSponsorFormLogic({
     user,
     initialType,
+    initialCityId,
+    initialPublicName,
+    initialAddress,
+    initialCategory,
+    initialDescription,
+    sourcePoiId,
   });
 
   const applicationsFlag = useFeatureFlag(PLATFORM_FEATURE_FLAG_KEYS.SPONSOR_APPLICATIONS);
@@ -65,13 +91,59 @@ export const SponsorModal = ({ isOpen, onClose, user, initialType }: SponsorModa
     [setSelectedPlan],
   );
 
-  useEffect(() => {
-    if (isOpen && step === 'success') {
-      resetForm();
-    }
-  }, [isOpen, step, resetForm]);
-
   useGlobalModalEscape(isOpen, onClose);
+
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const wasOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (isOpen && !wasOpenRef.current && step === 'success') resetForm();
+    wasOpenRef.current = isOpen;
+  }, [isOpen, resetForm, step]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const dialog = dialogRef.current;
+    const previouslyFocused = document.activeElement;
+    const focusFrame = requestAnimationFrame(() => {
+      dialog?.focus();
+    });
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab' || !dialog) return;
+      const focusable = Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((element) => element.tabIndex >= 0);
+      if (focusable.length === 0) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const activeEl = document.activeElement;
+      const inside = activeEl instanceof Node && dialog.contains(activeEl);
+      if (!inside) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+        return;
+      }
+      if (event.shiftKey && (activeEl === first || activeEl === dialog)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (activeEl === last || activeEl === dialog)) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      cancelAnimationFrame(focusFrame);
+      document.removeEventListener('keydown', handleKeyDown);
+      if (previouslyFocused instanceof HTMLElement) previouslyFocused.focus();
+    };
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -95,6 +167,11 @@ export const SponsorModal = ({ isOpen, onClose, user, initialType }: SponsorModa
         onClick={onClose}
       />
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="sponsor-partner-title"
+        tabIndex={-1}
         className="relative bg-[#020617] w-full max-w-4xl h-full md:h-auto md:max-h-[90vh] md:rounded-3xl border-0 md:border border-slate-700 shadow-2xl flex flex-col animate-in zoom-in-95 pointer-events-auto"
         style={{ zIndex: Z_MODAL }}
       >
@@ -104,7 +181,10 @@ export const SponsorModal = ({ isOpen, onClose, user, initialType }: SponsorModa
               <Store className="w-6 h-6 text-white" />
             </div>
             <div>
-              <h2 className="text-2xl font-display font-bold text-white leading-none">
+              <h2
+                id="sponsor-partner-title"
+                className="text-2xl font-display font-bold text-white leading-none"
+              >
                 Diventa Partner
               </h2>
               <p className="text-xs text-slate-400 mt-1 font-medium">
@@ -140,8 +220,20 @@ export const SponsorModal = ({ isOpen, onClose, user, initialType }: SponsorModa
           <div className="flex-1 overflow-y-auto custom-scrollbar bg-[#020617]">
             <div className="p-6 md:p-10 max-w-3xl mx-auto">
               <SponsorTypeSelector activeType={activeType} onChange={handleTypeChange} />
+              {onReportError ? (
+                <div className="mb-6 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={onReportError}
+                    className="min-h-11 rounded-xl border border-red-500/40 px-4 py-2 text-[10px] font-bold uppercase text-red-300 hover:bg-red-950/40"
+                  >
+                    Segnala errore
+                  </button>
+                </div>
+              ) : null}
               <SponsorPricingSelector
                 activeGroup={resolveSponsorableGroup(activeType)}
+                initialPlanType={initialPlanType}
                 onSelectionChange={handlePricingSelection}
               />
               <SponsorForm

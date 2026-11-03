@@ -10,6 +10,7 @@ import type {
 } from '../types/index';
 import { sanitizeMediaStatus } from '../utils/media';
 import { mapDbPoiToApp } from './city/poi/poiMapper';
+import { applyPoiD22PublicDisplayImages } from './poi/poiImageReadService';
 import { supabase } from './supabaseClient';
 
 // Helper per costruire la stringa gerarchica elegante
@@ -43,7 +44,12 @@ export interface RankedCitiesResult {
   totalCount: number;
 }
 
-/** Residual: regenerate Supabase types when `get_ranked_cities` RPC is added to Database. */
+/**
+ * `get_ranked_cities` non è in supabase/migrations né in Database['public']['Functions'].
+ * Args e Row descrivono la chiamata locale: non sono il contratto SQL verificato.
+ * Anche coords_lat e coords_lng, qui number obbligatori, non hanno una nullabilità SQL verificabile.
+ * Il bind resta perché il client generato non accetta questo nome di RPC.
+ */
 type GetRankedCitiesArgs = {
   sort_type: string;
   page_size: number;
@@ -92,7 +98,7 @@ export const getRankedCities = async ({
   zone = '',
 }: RankingOptions): Promise<RankedCitiesResult> => {
   try {
-    // Chiamata RPC tipizzata allineata allo schema Supabase
+    // Chiamata locale: get_ranked_cities non è nello schema generato né nelle migrazioni.
     const { data, error } = await getRankedCitiesRpc('get_ranked_cities', {
       sort_type: sortType,
       page_size: pageSize,
@@ -222,7 +228,7 @@ export const getTopCommunityPhotos = async (
       ...p,
       originalRank: idx + 1,
     }));
-  } catch (e) {
+  } catch (_e) {
     return [];
   }
 };
@@ -259,7 +265,7 @@ export const getTopCommunityPois = async (
 
     const pois: DatabaseJoinedPoi[] = (data as unknown as DatabaseJoinedPoi[]) || [];
 
-    return pois.map((db, idx) => {
+    const ranked = pois.map((db, idx) => {
       const poi = mapDbPoiToApp(db);
       const city = db.cities;
 
@@ -271,6 +277,13 @@ export const getTopCommunityPois = async (
           : `${GEO_CONFIG.DEFAULT_REGION} • ${poi.name}`,
       };
     });
+
+    try {
+      return await applyPoiD22PublicDisplayImages(ranked);
+    } catch (imageError) {
+      console.warn('[getTopCommunityPois] Immagini D-22 non applicate:', imageError);
+      return ranked.map((poi) => ({ ...poi, imageUrl: undefined }));
+    }
   } catch (e) {
     console.error('Error fetching top POIs:', e);
     return [];

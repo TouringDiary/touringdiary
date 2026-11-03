@@ -36,6 +36,7 @@ interface ShopPageProps {
   cityName: string;
   /** Multi-city territory (Around Me). */
   cityIds?: string[];
+  territory?: { center: { lat: number; lng: number }; radiusKm: number } | null;
   onBack: () => void;
   onOpenPoiDetail: (poi: PointOfInterest) => void;
   onOpenSponsor: (type?: string) => void;
@@ -86,6 +87,7 @@ export const ShopPage = ({
   cityId,
   cityName,
   cityIds,
+  territory = null,
   onBack,
   onOpenPoiDetail,
   onOpenSponsor,
@@ -124,7 +126,7 @@ export const ShopPage = ({
     handleRequestAdd,
     handleConfirmAdd,
     handleBack,
-  } = useShopNavigation({ cityId, cityIds, initialShopVat });
+  } = useShopNavigation({ cityId, cityIds, territory, initialShopVat });
 
   const pageTitle = selectedShop
     ? selectedShop.name

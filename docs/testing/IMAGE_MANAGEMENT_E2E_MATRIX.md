@@ -1,6 +1,13 @@
 # Image Management — Matrice E2E (Macrofase 5)
 
-> Checklist click-per-click / operativa. Stato compilato post-sviluppo MF5 nel repository.
+> **Ruolo:** elenco di verifiche della Macrofase 5. Non è il registro del delta e non è una campagna E2E eseguita.  
+> **Decisioni:** `AI_IMAGE_MANAGEMENT_MASTER_PLAN.md`. **Delta:** `AI_IMAGE_MANAGEMENT_REQUIREMENTS_RECONCILIATION.md`.
+>
+> **PASS** in questa tabella significa controllo statico sul codice, come da legenda originale. Non è un test E2E, non è un typecheck, non è uno smoke lanciato. Nessuna riga di questo file è un E2E eseguito con data, ambiente e esito.
+>
+> Il 2026-10-11 il registro ha una lettura remota in sola lettura. Quella lettura non cambia lo stato delle righe qui sotto: restano controlli statici o non eseguiti. I collaudi del delta (Magic Add senza ricerca, salvataggi, messaggio di città non disponibile, merge, Sponsor, Safe-Art) sono nel registro, non in questa matrice, e non sono stati eseguiti.
+
+> Checklist della Macrofase 5. Stato compilato nel repository dopo lo sviluppo MF5, come controllo statico.
 > Legenda: **PASS** (verificato statico/codice) · **NON VERIFICATO** (richiede staging/DB) · **FAIL**
 
 | # | Scenario | Stato | Note |
@@ -43,4 +50,4 @@ npx tsx scripts/cleanup_orphan_storage.ts
 
 ## Post-MF5 (D90 / §42.16)
 
-Atomicità end-to-end entità + assignment: **fuori perimetro MF5** — documentata, non implementata.
+Atomicità end-to-end entità + assignment: frase di questa matrice, non dello stato successivo. A quella data era fuori perimetro MF5 e non risultava implementata qui. Lo stato dopo la matrice non si legge da questa riga. Vedi D90 nel Master Plan e il registro del delta.

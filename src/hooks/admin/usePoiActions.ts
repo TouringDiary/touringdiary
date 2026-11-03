@@ -27,6 +27,16 @@ function isPoiUiStatus(value: string): value is NonNullable<PointOfInterest['sta
   return (POI_STATUS_VALUES as readonly string[]).includes(value);
 }
 
+function readUnknownErrorMessage(error: unknown): string {
+  if (typeof error === 'string') return error;
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'object' && error !== null && 'message' in error) {
+    const message = error.message;
+    if (typeof message === 'string') return message;
+  }
+  return '';
+}
+
 async function runPoiBulkWithConcurrency(
   ids: string[],
   concurrency: number,
@@ -244,22 +254,27 @@ export const usePoiActions = ({
 
     let processedCount = 0;
     let quotaExceeded = false;
+    let stalled = false;
+    const failedIds = new Set<string>();
 
     try {
-      const { schedulePoiRealImageDiscovery } = await import(
-        '../../services/poi/poiRealImageDiscoveryService'
-      );
       // Ciclo a blocchi di 5 per non saturare subito se la quota è bassa
       while (!stopSignalRef.current && !quotaExceeded) {
         // 1. Fetch batch di POI che NON hanno il flag "+"
         const batch = await getPoisForDeepScan(cityId, 5);
+        const pending = batch.filter((poi) => !failedIds.has(poi.id));
 
         if (batch.length === 0) {
           setGenStatus('Tutti i POI sono stati bonificati!');
           break;
         }
+        if (pending.length === 0) {
+          stalled = true;
+          setGenStatus(`Bonifica fermata: ${failedIds.size} luoghi non aggiornati.`);
+          break;
+        }
 
-        for (const poi of batch) {
+        for (const poi of pending) {
           if (stopSignalRef.current) break;
 
           setGenStatus(`Bonifica: ${poi.name}...`);
@@ -319,19 +334,26 @@ export const usePoiActions = ({
             await saveSinglePoi(updatedPoi, cityId, currentUser, {
               primaryImage: 'preserve_assignment',
             });
-            schedulePoiRealImageDiscovery(updatedPoi.id, cityId, 'bonifica', cityName);
+            const savedPoiId = updatedPoi.id.trim();
+            if (savedPoiId) {
+              const { schedulePoiRealImageDiscovery } = await import(
+                '../../services/poi/poiRealImageDiscoveryService'
+              );
+              schedulePoiRealImageDiscovery(savedPoiId, cityId, 'bonifica', cityName);
+            }
             processedCount++;
 
             // Piccola pausa per cortesia API
             await new Promise((r) => setTimeout(r, 1500));
           } catch (e: unknown) {
-            const errMsg = e instanceof Error ? e.message : JSON.stringify(e);
+            const errMsg = readUnknownErrorMessage(e);
             // Gestione Quota
             if (errMsg.includes('429') || errMsg.toLowerCase().includes('quota')) {
               quotaExceeded = true;
               console.warn('QUOTA EXCEEDED - Stopping Daily Scan');
               break;
             }
+            failedIds.add(poi.id);
             console.error(`Errore bonifica ${poi.name}`, e);
           }
         }
@@ -346,6 +368,10 @@ export const usePoiActions = ({
         );
       } else if (stopSignalRef.current) {
         alert(`Processo interrotto manualmente. Bonificati: ${processedCount}`);
+      } else if (stalled) {
+        alert(
+          `Bonifica fermata dopo ${processedCount} salvataggi. ${failedIds.size} luoghi non sono stati aggiornati e restano in coda.`,
+        );
       } else {
         alert(`✅ Bonifica completata! Nessun altro POI da verificare. Totale: ${processedCount}`);
       }

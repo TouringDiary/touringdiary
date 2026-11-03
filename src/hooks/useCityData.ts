@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getCityDetails } from '../services/city/cityReadService';
+import { CityCatalogUnavailableError, getCityDetails } from '../services/city/cityReadService';
 import type { CityDetails } from '../types/index';
 
 export const useCityData = (cityId: string | null) => {
@@ -8,20 +8,21 @@ export const useCityData = (cityId: string | null) => {
   const [error, setError] = useState<string | null>(null);
 
   const abortControllerRef = useRef<AbortController | null>(null);
+  const requestGenerationRef = useRef(0);
 
   // Funzione di caricamento isolata per poterla richiamare
   const load = useCallback(async () => {
-    if (!cityId) {
-      setCity(null);
-      return;
-    }
-
-    // Cancella eventuale fetch precedente ancora in corso
+    const generation = ++requestGenerationRef.current;
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
     }
+    if (!cityId) {
+      setCity(null);
+      setLoading(false);
+      setError(null);
+      return;
+    }
 
-    // Crea un nuovo controller per questa fetch
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
@@ -30,20 +31,28 @@ export const useCityData = (cityId: string | null) => {
 
     try {
       const data = await getCityDetails(cityId, controller.signal, { peopleAudience: 'public' });
+      if (generation !== requestGenerationRef.current) return;
       setCity(data);
       if (!data) {
         setError('Dati città non disponibili.');
       }
     } catch (err: unknown) {
-      // Ignora silenziosamente gli errori di cancellazione (AbortError)
+      if (generation !== requestGenerationRef.current) return;
       if (err instanceof Error && err.name === 'AbortError') {
+        return;
+      }
+      if (err instanceof CityCatalogUnavailableError) {
+        setCity(null);
+        setError(err.message);
         return;
       }
       console.error(err);
       setError('Errore durante il caricamento dei dati.');
     } finally {
-      // Se il controller è ancora quello di questa esecuzione, togliamo il loading
-      if (abortControllerRef.current === controller) {
+      if (
+        abortControllerRef.current === controller &&
+        generation === requestGenerationRef.current
+      ) {
         setLoading(false);
       }
     }

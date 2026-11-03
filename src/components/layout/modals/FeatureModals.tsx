@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useState } from 'react';
 import { getUserReviewForPoi } from '@/services/communityService';
 import type { PointOfInterest, Review } from '@/types';
 import { isCityInfoPreviewTab } from '@/types/cityPreview';
@@ -20,18 +20,6 @@ const isGlobalInitialTab = (value: string | undefined): value is GlobalInitialTa
 
 const isSuggestionType = (value: string | undefined): value is SuggestionType =>
   typeof value === 'string' && (SUGGESTION_TYPE_VALUES as readonly string[]).includes(value);
-
-/** Stub minimo per claim da CityInfo (name-only); campi obbligatori a default neutri. */
-const claimStubPoi = (name: string): PointOfInterest => ({
-  id: 'temp',
-  name,
-  description: '',
-  imageUrl: '',
-  category: 'discovery',
-  rating: 0,
-  votes: 0,
-  coords: { lat: 0, lng: 0 },
-});
 
 // Lazy Imports
 const PoiDetailModal = React.lazy(() =>
@@ -145,19 +133,28 @@ export const FeatureModals = (props: FeatureModalsProps) => {
     props;
   const { submitReview } = useInteraction();
   const [existingPoiReview, setExistingPoiReview] = useState<Review | null>(null);
+  const [reviewLookup, setReviewLookup] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  const reviewErrorTitleId = useId();
 
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
       if (activeModal !== 'review' || !modalProps.poi?.id || !user?.id || user.role === 'guest') {
         setExistingPoiReview(null);
+        setReviewLookup('idle');
         return;
       }
+      setExistingPoiReview(null);
+      setReviewLookup('loading');
       try {
         const existing = await getUserReviewForPoi(modalProps.poi.id, user.id);
-        if (!cancelled) setExistingPoiReview(existing);
+        if (cancelled) return;
+        setExistingPoiReview(existing);
+        setReviewLookup('ready');
       } catch {
-        if (!cancelled) setExistingPoiReview(null);
+        if (cancelled) return;
+        setExistingPoiReview(null);
+        setReviewLookup('error');
       }
     };
     void load();
@@ -324,7 +321,40 @@ export const FeatureModals = (props: FeatureModalsProps) => {
       )}
 
       {/* --- POI & REVIEWS (UNIFIED MODAL) --- */}
-      {activeModal === 'review' && addPoi && (
+      {activeModal === 'review' && addPoi && reviewLookup === 'loading' && (
+        <p
+          role="status"
+          className="fixed bottom-4 left-4 right-4 z-admin-modal mx-auto max-w-md rounded-xl bg-slate-900 px-4 py-3 text-sm text-slate-200 shadow-xl"
+        >
+          Verifica della recensione in corso.
+        </p>
+      )}
+      {activeModal === 'review' && addPoi && reviewLookup === 'error' && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby={reviewErrorTitleId}
+          className="fixed inset-0 z-admin-modal flex items-end justify-center bg-black/70 p-4 sm:items-center"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-950 p-5">
+            <h2 id={reviewErrorTitleId} className="text-base font-bold text-white">
+              Recensione non verificata
+            </h2>
+            <p className="mt-2 text-sm text-slate-300">
+              Non è stato possibile verificare se esiste già una recensione. Il modulo non è stato
+              aperto, per non registrarla una seconda volta.
+            </p>
+            <button
+              type="button"
+              onClick={closeModal}
+              className="mt-4 min-h-11 rounded-xl bg-slate-800 px-4 py-2 text-sm font-bold text-white"
+            >
+              Chiudi
+            </button>
+          </div>
+        </div>
+      )}
+      {activeModal === 'review' && addPoi && reviewLookup === 'ready' && (
         <ReviewModal
           isOpen={true}
           onClose={closeModal}
@@ -363,7 +393,10 @@ export const FeatureModals = (props: FeatureModalsProps) => {
           userLocation={props.userLocation}
           onSuggestEdit={(_poiName) => {
             closeModal();
-            openModal('claim', { poi: detailPoi });
+            openModal('sponsor', {
+              poi: detailPoi,
+              cityId: detailPoi.cityId,
+            });
           }}
           onOpenShop={props.onOpenShop}
           user={user}
@@ -498,9 +531,19 @@ export const FeatureModals = (props: FeatureModalsProps) => {
               returnProps: { city: props.activeCityDetails },
             })
           }
-          onSuggestEdit={(name) => {
+          onSuggestEdit={(name, kind) => {
             closeModal();
-            openModal('claim', { poi: claimStubPoi(name) });
+            openModal('sponsor', {
+              sponsorType:
+                kind === 'operator'
+                  ? 'TOUR_OPERATOR'
+                  : kind === 'guide'
+                    ? 'TOUR_GUIDE'
+                    : 'LOCAL_ACTIVITY',
+              cityId: props.activeCityDetails?.id,
+              cityName: props.activeCityDetails?.name,
+              sponsorPublicName: name,
+            });
           }}
         />
       )}
@@ -511,7 +554,6 @@ export const FeatureModals = (props: FeatureModalsProps) => {
           currentCity={props.activeCityDetails}
           onSelectCity={(id) => props.onNavigateToCity(id)}
           liveManifest={props.cityManifest}
-          onToggleMerge={(_isActive, _radius) => {}}
         />
       )}
 

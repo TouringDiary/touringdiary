@@ -1,8 +1,12 @@
 # Image Management — Audit globale post-MF5
 
-> **Tipo:** audit architetturale e logica **read-only** (repository + documenti SSOT).  
+> **Ruolo:** audit storico del 2026-09-23. Verdetto di allora: NOT YET READY FOR CLOSURE. Non è il registro del delta.  
+> **Decisioni:** `AI_IMAGE_MANAGEMENT_MASTER_PLAN.md`. **Delta:** `AI_IMAGE_MANAGEMENT_REQUIREMENTS_RECONCILIATION.md`.  
+> Dove il corpo dice «stato attuale», si intende il 2026-09-23.
+
+> **Tipo:** audit architetturale e logica **read-only** (repository + documenti di quella data).  
 > **Data audit:** 2026-09-23  
-> **Perimetro:** MF1–MF5, consolidamento POST-MF5, integrazioni fino allo stato attuale del repository.  
+> **Perimetro:** MF1–MF5, consolidamento POST-MF5, integrazioni fino al repository di quella data.  
 > **Non eseguito in questa sessione:** apply migration, backfill `--execute`, E2E manuali, probe RPC su DB reale (salvo evidenze già registrate in `AI_IMAGE_MANAGEMENT_FINAL_CLOSURE_PLAN.md`).
 
 ---

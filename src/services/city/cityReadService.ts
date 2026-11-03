@@ -1,4 +1,8 @@
 import {
+  CITY_CATALOG_UNAVAILABLE_MESSAGE,
+  CITY_NOT_PUBLIC_CODE,
+} from '@/constants/cityCatalogUnavailable';
+import {
   CITY_BADGE_VALUES,
   CITY_STATUS_VALUES,
   fromEditorialStatusDb,
@@ -6,6 +10,7 @@ import {
   type ImageLicense,
   POI_CATEGORY_VALUES,
 } from '@/constants/governance';
+import { getOptionalAccessToken } from '@/services/auth/authIdentity';
 import { GEO_CONFIG } from '../../constants/geoConfig';
 import type { DatabaseCityRouteView } from '../../types/database';
 import type * as Domain from '../../types/domain/index';
@@ -55,6 +60,19 @@ import { mapDbPoiToApp } from './poi/poiMapper';
 import { getPoisByCityId, getPoisByCityIds } from './poi/poiRead';
 import { getCityTourOperators, getCityTourOperatorsByCityIds } from './tourOperatorService';
 
+export class CityCatalogUnavailableError extends Error {
+  readonly code = CITY_NOT_PUBLIC_CODE;
+  constructor() {
+    super(CITY_CATALOG_UNAVAILABLE_MESSAGE);
+    this.name = 'CityCatalogUnavailableError';
+  }
+}
+
+async function catalogAuthHeaders(): Promise<Record<string, string>> {
+  const token = await getOptionalAccessToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
 const DEFAULT_RATINGS = {
   cultura: 50,
   monumenti: 50,
@@ -98,7 +116,10 @@ export const POI_CATEGORIES = {
 } as const;
 
 function parseCityStatusFromDb(raw: string | null | undefined): CitySummary['status'] {
-  if (raw == null || String(raw).trim() === '') return 'published';
+  if (raw == null || String(raw).trim() === '') {
+    console.warn('[cityReadService] Missing city status — using needs_check');
+    return 'needs_check';
+  }
   const normalized = String(raw).trim().toLowerCase();
   if (CITY_STATUS_SET.has(normalized)) return normalized as CitySummary['status'];
   console.warn(`[cityReadService] Unknown city status "${raw}" — using needs_check`);
@@ -424,6 +445,15 @@ function isAbortLikeError(error: unknown, signal?: AbortSignal): boolean {
   return error instanceof Error && error.name === 'AbortError';
 }
 
+function isPublishedCatalogRow(status: unknown, deletedAt: unknown): boolean {
+  return status === 'published' && (deletedAt === null || deletedAt === undefined);
+}
+
+function readCatalogVisibility(row: object): { status: unknown; deletedAt: unknown } {
+  const record = row as Record<string, unknown>;
+  return { status: record.status, deletedAt: record.deleted_at };
+}
+
 /** Toggle Hero Wikimedia: SoT colonna `cities` (manifest API/view può ometterlo). */
 async function hydrateWikimediaHeroToggleFromCities(
   summaries: CitySummary[],
@@ -436,23 +466,24 @@ async function hydrateWikimediaHeroToggleFromCities(
     .select('id, wikimedia_hero_public_enabled')
     .in('id', ids);
 
-  if (error) {
-    throw new Error(
-      `[CityReadService] Lettura wikimedia_hero_public_enabled fallita: ${error.message}`,
+  if (error || data == null) {
+    console.error(
+      `[CityReadService] Lettura wikimedia_hero_public_enabled fallita: ${error?.message ?? 'risposta assente'}`,
     );
+    return summaries;
   }
 
   const toggleByCityId = new Map<string, boolean>();
-  for (const row of data ?? []) {
+  for (const row of data) {
     const id = typeof row.id === 'string' ? row.id.trim() : '';
     if (!id) continue;
     toggleByCityId.set(id, row.wikimedia_hero_public_enabled === true);
   }
 
   return summaries.map((city) => {
-    const cityId = city.id.trim();
-    if (!toggleByCityId.has(cityId)) return city;
-    return { ...city, wikimediaHeroPublicEnabled: toggleByCityId.get(cityId) === true };
+    const id = city.id.trim();
+    if (!toggleByCityId.has(id)) return city;
+    return { ...city, wikimediaHeroPublicEnabled: toggleByCityId.get(id) === true };
   });
 }
 
@@ -472,6 +503,7 @@ export const getFullManifestAsync = async (
   try {
     const response = await fetch(`${import.meta.env.VITE_API_URL}/api/bootstrap/cities`, {
       cache: 'no-store',
+      headers: await catalogAuthHeaders(),
     });
     if (response.ok) {
       const apiRes = await response.json();
@@ -561,7 +593,14 @@ export const getCityDetails = async (
   try {
     const response = await fetch(`${import.meta.env.VITE_API_URL}/api/city/${cityId}/details`, {
       signal,
+      headers: await catalogAuthHeaders(),
     });
+    if (response.status === 404) {
+      const denied = (await response.json().catch(() => null)) as { code?: string } | null;
+      if (denied?.code === CITY_NOT_PUBLIC_CODE) {
+        throw new CityCatalogUnavailableError();
+      }
+    }
     if (response.ok) {
       const apiRes = await response.json();
       if (apiRes.success && apiRes.city && isCityDetailsApiIdentity(apiRes.city)) {
@@ -599,12 +638,15 @@ export const getCityDetails = async (
         if (!result) return null;
 
         const withHero = await applyCityHeroD22ToDetails(result);
-        setInCache(CACHE_KEY, withHero);
+        const visibility = readCatalogVisibility(apiRes.city);
+        if (isPublishedCatalogRow(visibility.status, visibility.deletedAt)) {
+          setInCache(CACHE_KEY, withHero);
+        }
         return withHero;
       }
     }
   } catch (apiError) {
-    if (isAbortLikeError(apiError, signal)) {
+    if (apiError instanceof CityCatalogUnavailableError || isAbortLikeError(apiError, signal)) {
       throw apiError;
     }
     console.warn(
@@ -629,6 +671,10 @@ export const getCityDetails = async (
     .maybeSingle();
 
   if (cityErr || !cityData) return null;
+  // peopleAudience non è un'autorizzazione: il fallback diretto non legge bozze.
+  if (!isPublishedCatalogRow(cityData.status, cityData.deleted_at)) {
+    throw new CityCatalogUnavailableError();
+  }
   const dbCity = cityRowToRouteView(cityData);
 
   const [poisRaw, events, services, guides, tourOperators, people] = await Promise.all([
@@ -804,6 +850,7 @@ export const buildVirtualCity = async (
       hasGeneratedContent: true,
       isVirtual: true,
       virtualMode: 'around_me',
+      explorationRadiusKm: radiusKm,
       aggregatedCities,
       details: {
         subtitle: `${nearbyCities.length} Città vicine`,

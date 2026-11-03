@@ -60,7 +60,7 @@ function resolveMobileActiveSection(input: {
 }
 
 export const MainLayout: React.FC<MainLayoutProps> = ({ helpFlash, onCompleteOnboarding }) => {
-  const { connectionError, showOnboarding } = useUser();
+  const { connectionError, profileUnavailableMessage, showOnboarding } = useUser();
   const onboardingFlag = useFeatureFlag(PLATFORM_FEATURE_FLAG_KEYS.PLATFORM_ONBOARDING);
   const onboardingEnabled = onboardingFlag?.enabled ?? true;
   const {
@@ -149,6 +149,14 @@ export const MainLayout: React.FC<MainLayoutProps> = ({ helpFlash, onCompleteOnb
                 <WifiOff className="w-4 h-4" /> ATTENZIONE: Connessione al database instabile.
               </div>
             )}
+            {profileUnavailableMessage ? (
+              <div
+                role="status"
+                className="bg-amber-700 text-white text-xs font-bold text-center py-2 px-3 sticky top-0 z-dropdown"
+              >
+                {profileUnavailableMessage}
+              </div>
+            ) : null}
             <Header
               onBack={goBack}
               onGoHome={goHome}

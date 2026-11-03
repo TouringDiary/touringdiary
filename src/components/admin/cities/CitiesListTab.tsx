@@ -16,20 +16,25 @@ import {
   Search,
   Square,
   Target,
-  X,
   Trash2,
+  X,
   Zap,
 } from 'lucide-react';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useCityGenerator } from '../../../hooks/useCityGenerator';
 import type { useCityList } from '../../../hooks/useCityList';
 import { deleteCity } from '../../../services/city/cityLifecycleService';
 import { updateCityBadge, updateCityHomeOrder } from '../../../services/city/cityUpdateService';
 import type { BadgeType, CityDeleteOptions, CitySummary, User } from '../../../types/index';
-import { DeleteCityOptionsModal } from './DeleteCityOptionsModal';
 import { PaginationControls } from '../../common/PaginationControls';
 import { CityGeneratorModal } from './CityGeneratorModal';
 import { CompleteCityModal } from './CompleteCityModal';
+import {
+  type CityListPageScope,
+  localPageAfterCityListFilterChange,
+  sameCityListPageScope,
+} from './cityListPageScope';
+import { DeleteCityOptionsModal } from './DeleteCityOptionsModal';
 import { GeoCascadingFilters, type GeoSelection } from './GeoCascadingFilters';
 import { ProcessLogModal } from './ProcessLogModal';
 
@@ -66,6 +71,7 @@ const AdminToast = ({
   onClose: () => void;
 }) => (
   <div
+    role={type === 'success' ? 'status' : 'alert'}
     className={`fixed top-6 right-6 z-toast px-6 py-4 rounded-xl shadow-2xl flex items-center gap-3 animate-in slide-in-from-top-4 border ${type === 'success' ? 'bg-emerald-600 border-emerald-400' : 'bg-red-600 border-red-400'} text-white max-w-md`}
   >
     {type === 'success' ? (
@@ -74,11 +80,58 @@ const AdminToast = ({
       <AlertTriangle className="w-6 h-6 shrink-0" />
     )}
     <div className="font-bold text-sm">{message}</div>
-    <button type="button" onClick={onClose} className="ml-4 hover:bg-white/20 p-1 rounded-full">
+    <button
+      type="button"
+      onClick={onClose}
+      aria-label="Chiudi notifica"
+      className="ml-4 hover:bg-white/20 p-1 rounded-full"
+    >
       <X className="w-4 h-4" />
     </button>
   </div>
 );
+
+function SortIcon({ active, direction }: { active: boolean; direction: 'asc' | 'desc' }) {
+  if (!active) return <ArrowUpDown className="ml-1 inline h-2.5 w-2.5 text-slate-600 opacity-20" />;
+  return direction === 'asc' ? (
+    <ChevronUp className="ml-1 inline h-2.5 w-2.5 text-amber-500" />
+  ) : (
+    <ChevronDown className="ml-1 inline h-2.5 w-2.5 text-amber-500" />
+  );
+}
+
+function CityListSortHeader({
+  id,
+  label,
+  center = false,
+  sortKey,
+  sortDir,
+  onSort,
+}: {
+  id: keyof CitySummary;
+  label: string;
+  center?: boolean;
+  sortKey: keyof CitySummary;
+  sortDir: 'asc' | 'desc';
+  onSort: (id: keyof CitySummary) => void;
+}) {
+  const active = sortKey === id;
+  return (
+    <th
+      aria-sort={active ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}
+      className={`border-r border-slate-800/50 p-0 whitespace-nowrap last:border-r-0 ${center ? 'text-center' : 'text-left'}`}
+    >
+      <button
+        type="button"
+        onClick={() => onSort(id)}
+        className={`flex min-h-11 w-full cursor-pointer items-center gap-1 p-3 transition-colors hover:bg-slate-900 ${center ? 'justify-center' : 'justify-between'}`}
+      >
+        <span>{label}</span>
+        <SortIcon active={active} direction={sortDir} />
+      </button>
+    </th>
+  );
+}
 
 // --- COMPONENTE LEGENDA RIUTILIZZATO E UNIFORMATO ---
 const AdminLegend = () => (
@@ -120,9 +173,10 @@ export const CitiesListTab = ({ list, onEdit, currentUser }: CitiesListTabProps)
   const isSuperAdmin = currentUser?.role === 'admin_all';
   const [deleteTarget, setDeleteTarget] = useState<CitySummary | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
-  const [deleteToast, setDeleteToast] = useState<{ message: string; type: 'success' | 'error' } | null>(
-    null,
-  );
+  const [deleteToast, setDeleteToast] = useState<{
+    message: string;
+    type: 'success' | 'error';
+  } | null>(null);
   // GENERATOR HOOK
   const generator = useCityGenerator(list.forceReload);
 
@@ -132,6 +186,8 @@ export const CitiesListTab = ({ list, onEdit, currentUser }: CitiesListTabProps)
   const [showProcessModal, setShowProcessModal] = useState(false);
   const [processingCityName, setProcessingCityName] = useState('');
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const toastMountedRef = useRef(true);
 
   const confirmDeleteCity = async (options: CityDeleteOptions) => {
     if (!deleteTarget || deleteBusy) return;
@@ -164,11 +220,47 @@ export const CitiesListTab = ({ list, onEdit, currentUser }: CitiesListTabProps)
 
   // Internal Pagination
   const [localPage, setLocalPage] = useState(1);
+  const pageScopeRef = useRef<CityListPageScope>({
+    listTab,
+    searchTerm: list.searchTerm,
+    geo: geoFilter,
+  });
+  useEffect(() => {
+    const nextScope: CityListPageScope = {
+      listTab,
+      searchTerm: list.searchTerm,
+      geo: geoFilter,
+    };
+    const previous = pageScopeRef.current;
+    if (sameCityListPageScope(previous, nextScope)) return;
+    pageScopeRef.current = nextScope;
+    setLocalPage((current) => localPageAfterCityListFilterChange(current, previous, nextScope));
+  }, [listTab, list.searchTerm, geoFilter]);
   const LOCAL_PAGE_SIZE = 15;
 
+  useEffect(() => {
+    toastMountedRef.current = true;
+    return () => {
+      toastMountedRef.current = false;
+      if (toastTimerRef.current != null) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const dismissToast = () => {
+    if (toastTimerRef.current != null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToast(null);
+  };
+
   const showToast = (message: string, type: 'success' | 'error') => {
+    if (toastTimerRef.current != null) window.clearTimeout(toastTimerRef.current);
     setToast({ message, type });
-    setTimeout(() => setToast(null), 5000);
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      if (toastMountedRef.current) setToast(null);
+    }, 5000);
   };
 
   // --- FILTERING LOGIC ---
@@ -231,10 +323,6 @@ export const CitiesListTab = ({ list, onEdit, currentUser }: CitiesListTabProps)
     const start = (localPage - 1) * LOCAL_PAGE_SIZE;
     return filteredData.slice(start, start + LOCAL_PAGE_SIZE);
   }, [filteredData, localPage]);
-
-  React.useEffect(() => {
-    setLocalPage(1);
-  }, [listTab, geoFilter, list.searchTerm]);
 
   React.useEffect(() => {
     setLocalPage((p) => Math.min(p, maxLocalPage));
@@ -324,36 +412,6 @@ export const CitiesListTab = ({ list, onEdit, currentUser }: CitiesListTabProps)
     }
   };
 
-  const SortIcon = ({ colKey }: { colKey: string }) => {
-    if (list.sortKey !== colKey)
-      return <ArrowUpDown className="w-2.5 h-2.5 text-slate-600 opacity-20 ml-1 inline" />;
-    return list.sortDir === 'asc' ? (
-      <ChevronUp className="w-2.5 h-2.5 text-amber-500 ml-1 inline" />
-    ) : (
-      <ChevronDown className="w-2.5 h-2.5 text-amber-500 ml-1 inline" />
-    );
-  };
-
-  const Th = ({
-    id,
-    label,
-    center = false,
-  }: {
-    id: keyof CitySummary;
-    label: string;
-    center?: boolean;
-  }) => (
-    <th
-      className={`p-3 cursor-pointer hover:bg-slate-900 transition-colors border-r border-slate-800/50 last:border-r-0 whitespace-nowrap ${center ? 'text-center' : 'text-left'}`}
-      onClick={() => list.handleSort(id)}
-    >
-      <div className={`flex items-center gap-1 ${center ? 'justify-center' : 'justify-between'}`}>
-        <span>{label}</span>
-        <SortIcon colKey={id} />
-      </div>
-    </th>
-  );
-
   const formatDate = (isoStr?: string) => {
     if (!isoStr) return <span className="text-slate-700 font-mono text-[9px]">--</span>;
     const d = new Date(isoStr);
@@ -380,9 +438,7 @@ export const CitiesListTab = ({ list, onEdit, currentUser }: CitiesListTabProps)
 
   return (
     <div className="space-y-4 flex flex-col h-full overflow-hidden">
-      {toast && (
-        <AdminToast message={toast.message} type={toast.type} onClose={() => setToast(null)} />
-      )}
+      {toast && <AdminToast message={toast.message} type={toast.type} onClose={dismissToast} />}
 
       {/* MODALI */}
       {showAiModal && (
@@ -410,6 +466,7 @@ export const CitiesListTab = ({ list, onEdit, currentUser }: CitiesListTabProps)
             list.forceReload();
           }}
           isProcessing={generator.isProcessing}
+          sessionPersistenceFailed={generator.sessionPersistenceFailed}
           logs={generator.processLog}
           reports={generator.stepReports}
           cityName={processingCityName}
@@ -470,6 +527,7 @@ export const CitiesListTab = ({ list, onEdit, currentUser }: CitiesListTabProps)
             <button
               type="button"
               onClick={list.forceReload}
+              aria-label="Aggiorna elenco città"
               className="bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white p-2.5 rounded-lg border border-slate-700 transition-all"
             >
               <RefreshCw className="w-4 h-4" />
@@ -524,9 +582,23 @@ export const CitiesListTab = ({ list, onEdit, currentUser }: CitiesListTabProps)
         <div className="overflow-x-auto flex-1 custom-scrollbar">
           <table className="w-full text-left border-collapse table-auto">
             <thead>
-              <tr className="bg-slate-950 text-slate-400 text-[10px] uppercase tracking-widest font-black sticky top-0 z-dropdown border-b border-slate-800">
+              <tr className="bg-slate-950 text-slate-400 text-[10px] uppercase tracking-widest font-black sticky top-0 z-local-sticky border-b border-slate-800">
                 <th className="p-3 text-center border-r border-slate-800/50 w-[40px]">
-                  <button type="button" onClick={list.toggleAllPage} className="p-1.5">
+                  <button
+                    type="button"
+                    onClick={list.toggleAllPage}
+                    aria-pressed={
+                      paginatedData.length > 0 &&
+                      paginatedData.every((city: CitySummary) => list.selectedIds.has(city.id))
+                    }
+                    aria-label={
+                      paginatedData.length > 0 &&
+                      paginatedData.every((city: CitySummary) => list.selectedIds.has(city.id))
+                        ? 'Deseleziona tutte le città di questa pagina'
+                        : 'Seleziona tutte le città di questa pagina'
+                    }
+                    className="p-1.5"
+                  >
                     {paginatedData.length > 0 &&
                     paginatedData.every((c: CitySummary) => list.selectedIds.has(c.id)) ? (
                       <CheckSquare className="w-4 h-4 text-indigo-500" />
@@ -535,20 +607,71 @@ export const CitiesListTab = ({ list, onEdit, currentUser }: CitiesListTabProps)
                     )}
                   </button>
                 </th>
-                <Th id="continent" label="Continente" />
-                <Th id="nation" label="Nazione" />
-                <Th id="adminRegion" label="Regione" />
-                <Th id="zone" label="Zona" />
-                <Th id="name" label="Città" />
+                <CityListSortHeader
+                  id="continent"
+                  label="Continente"
+                  sortKey={list.sortKey}
+                  sortDir={list.sortDir}
+                  onSort={list.handleSort}
+                />
+                <CityListSortHeader
+                  id="nation"
+                  label="Nazione"
+                  sortKey={list.sortKey}
+                  sortDir={list.sortDir}
+                  onSort={list.handleSort}
+                />
+                <CityListSortHeader
+                  id="adminRegion"
+                  label="Regione"
+                  sortKey={list.sortKey}
+                  sortDir={list.sortDir}
+                  onSort={list.handleSort}
+                />
+                <CityListSortHeader
+                  id="zone"
+                  label="Zona"
+                  sortKey={list.sortKey}
+                  sortDir={list.sortDir}
+                  onSort={list.handleSort}
+                />
+                <CityListSortHeader
+                  id="name"
+                  label="Città"
+                  sortKey={list.sortKey}
+                  sortDir={list.sortDir}
+                  onSort={list.handleSort}
+                />
                 <th className="p-3 text-center border-r border-slate-800/50 w-24 bg-slate-950/80 text-amber-500">
                   POSIZIONE HOME
                 </th>
                 <th className="p-3 text-left border-r border-slate-800/50 w-40 bg-slate-950/80">
                   BADGE HOME
                 </th>
-                <Th id="status" label="Stato" center />
-                <Th id="createdAt" label="Data Creazione" center />
-                <Th id="updatedAt" label="Ultimo Update" center />
+                <CityListSortHeader
+                  id="status"
+                  label="Stato"
+                  center
+                  sortKey={list.sortKey}
+                  sortDir={list.sortDir}
+                  onSort={list.handleSort}
+                />
+                <CityListSortHeader
+                  id="createdAt"
+                  label="Data Creazione"
+                  center
+                  sortKey={list.sortKey}
+                  sortDir={list.sortDir}
+                  onSort={list.handleSort}
+                />
+                <CityListSortHeader
+                  id="updatedAt"
+                  label="Ultimo Update"
+                  center
+                  sortKey={list.sortKey}
+                  sortDir={list.sortDir}
+                  onSort={list.handleSort}
+                />
                 <th className="p-3 text-right pr-4 sticky right-0 bg-[#0f172a] shadow-[-10px_0_15px_rgba(0,0,0,0.5)]">
                   Azioni
                 </th>
@@ -568,6 +691,10 @@ export const CitiesListTab = ({ list, onEdit, currentUser }: CitiesListTabProps)
                       <button
                         type="button"
                         onClick={() => list.toggleSelection(city.id)}
+                        aria-pressed={isSelected}
+                        aria-label={
+                          isSelected ? `Deseleziona ${city.name}` : `Seleziona ${city.name}`
+                        }
                         className="p-1.5"
                       >
                         {isSelected ? (
@@ -578,7 +705,7 @@ export const CitiesListTab = ({ list, onEdit, currentUser }: CitiesListTabProps)
                       </button>
                     </td>
                     <td className="p-3 text-[10px] text-slate-400 border-r border-slate-800/30">
-                      {city.continent || 'Europa'}
+                      {city.continent || '—'}
                     </td>
                     <td className="p-3 text-[10px] text-slate-400 border-r border-slate-800/30">
                       {city.nation}
@@ -594,6 +721,7 @@ export const CitiesListTab = ({ list, onEdit, currentUser }: CitiesListTabProps)
                     </td>
                     <td className="p-2 border-r border-slate-800/30 bg-slate-900/20 text-center">
                       <select
+                        aria-label={`Posizione Home di ${city.name}`}
                         value={city.homeOrder || 0}
                         onChange={(e) => handleHomeOrderChange(city.id, e.target.value)}
                         className={`bg-slate-950 border border-slate-700 rounded-lg py-1 px-2 text-[11px] font-black focus:border-amber-500 outline-none cursor-pointer w-full text-center ${city.homeOrder ? 'text-amber-400 border-amber-500/50' : 'text-slate-500'}`}
@@ -608,6 +736,7 @@ export const CitiesListTab = ({ list, onEdit, currentUser }: CitiesListTabProps)
                     <td className="p-2 border-r border-slate-800/30 bg-slate-900/20">
                       <div className="relative">
                         <select
+                          aria-label={`Badge Home di ${city.name}`}
                           value={city.specialBadge || ''}
                           onChange={(e) => handleBadgeChange(city.id, e.target.value)}
                           className={`w-full bg-slate-950 border border-slate-700 rounded-lg py-1.5 pl-2 pr-1 text-[10px] font-black uppercase focus:border-amber-500 outline-none cursor-pointer ${
@@ -665,7 +794,7 @@ export const CitiesListTab = ({ list, onEdit, currentUser }: CitiesListTabProps)
                         >
                           Edit
                         </button>
-                        {isSuperAdmin ?
+                        {isSuperAdmin ? (
                           <button
                             type="button"
                             disabled={deleteBusy}
@@ -676,7 +805,7 @@ export const CitiesListTab = ({ list, onEdit, currentUser }: CitiesListTabProps)
                             <Trash2 className="w-3 h-3" aria-hidden />
                             Del
                           </button>
-                        : null}
+                        ) : null}
                       </div>
                     </td>
                   </tr>
@@ -697,24 +826,25 @@ export const CitiesListTab = ({ list, onEdit, currentUser }: CitiesListTabProps)
 
       <AdminLegend />
 
-      {deleteTarget ?
+      {deleteTarget ? (
         <DeleteCityOptionsModal
           isOpen={Boolean(deleteTarget)}
           cityName={deleteTarget.name}
           onClose={() => {
             if (!deleteBusy) setDeleteTarget(null);
           }}
+          busy={deleteBusy}
           onConfirm={(options) => void confirmDeleteCity(options)}
         />
-      : null}
+      ) : null}
 
-      {deleteToast ?
+      {deleteToast ? (
         <AdminToast
           message={deleteToast.message}
           type={deleteToast.type}
           onClose={() => setDeleteToast(null)}
         />
-      : null}
+      ) : null}
     </div>
   );
 };

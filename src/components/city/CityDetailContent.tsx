@@ -12,6 +12,7 @@ import {
   Utensils,
 } from 'lucide-react';
 import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { CITY_CATALOG_UNAVAILABLE_MESSAGE } from '@/constants/cityCatalogUnavailable';
 import { LAYOUT } from '@/constants/layout';
 import { useGps } from '@/context/GpsContext';
 import { useModal } from '@/context/ModalContext';
@@ -31,6 +32,7 @@ import { CultureCornerModal } from '../modals/CultureCornerModal';
 import { HistoryModal } from '../modals/HistoryModal';
 import { PatronSaintModal } from '../modals/PatronSaintModal';
 import { ProvinceModal } from '../modals/ProvinceModal';
+import { CityCatalogUnavailableNotice } from './CityCatalogUnavailableNotice';
 import { CityHeader } from './CityHeader';
 import { NearbyCitiesRow } from './components/NearbyCitiesRow';
 
@@ -105,7 +107,6 @@ interface CityDetailContentProps {
   onBack: () => void;
   onToggleLocation: () => void;
   onAddToItinerary: (poi: PointOfInterest) => void;
-  onRemoveFromItinerary: (poiId: string) => void;
   onOpenPoiDetail: (poi: PointOfInterest) => void;
   onOpenReview: (poi: PointOfInterest) => void;
   onSwitchCity: (cityId: string) => void;
@@ -153,7 +154,6 @@ export const CityDetailContent: React.FC<CityDetailContentProps> = ({
   onBack,
   onToggleLocation,
   onAddToItinerary,
-  onRemoveFromItinerary,
   onOpenPoiDetail,
   onOpenReview,
   onSwitchCity,
@@ -173,12 +173,10 @@ export const CityDetailContent: React.FC<CityDetailContentProps> = ({
   const { userLocation } = useGps();
   const { handleMainScroll } = useUI(); // SCROLL HANDLER
 
-  const hookData = useCityData(preloadedCity ? null : cityId);
-
-  // [SAFETY SYNC] Priorità a preloadedCity solo se coerente con l'ID corrente (cityId).
-  // Questo previene visualizzazioni stale dopo navigazione back/forward se virtualCity non fosse ancora resettata.
-  const hasValidPreloadedCity =
-    preloadedCity && preloadedCity.id === cityId && preloadedCity.coords;
+  const hasValidPreloadedCity = Boolean(
+    preloadedCity && preloadedCity.id === cityId && preloadedCity.coords,
+  );
+  const hookData = useCityData(hasValidPreloadedCity ? null : cityId);
 
   const city = hasValidPreloadedCity ? preloadedCity : hookData.city;
   const loading = hasValidPreloadedCity ? false : hookData.loading;
@@ -216,45 +214,60 @@ export const CityDetailContent: React.FC<CityDetailContentProps> = ({
 
   useEffect(() => {
     let cancelled = false;
+    setActiveSponsors([]);
 
-    if (!preloadedCity) {
-      void fetchSponsorsByCityAsync(cityId).then((sponsors) => {
-        if (!cancelled) setActiveSponsors(sponsors);
-      });
+    const applySponsors = (sponsors: PointOfInterest[]) => {
+      if (!cancelled) setActiveSponsors(sponsors);
+    };
+    const clearSponsors = (error: unknown) => {
+      console.error('[CityDetailContent] Caricamento sponsor non riuscito', error);
+      if (!cancelled) setActiveSponsors([]);
+    };
+
+    if (!hasValidPreloadedCity || !preloadedCity) {
+      void fetchSponsorsByCityAsync(cityId).then(applySponsors, clearSponsors);
       return () => {
         cancelled = true;
       };
     }
 
-    const isAroundMe =
-      preloadedCity.virtualMode === 'around_me' || preloadedCity.id === 'around-me-virtual';
-    if (isAroundMe) {
-      const ids = (preloadedCity.aggregatedCities ?? []).map((c) => c.id);
+    const usesAggregatedSponsors =
+      preloadedCity.virtualMode === 'around_me' ||
+      preloadedCity.id === 'around-me-virtual' ||
+      preloadedCity.virtualMode === 'merge';
+    if (usesAggregatedSponsors) {
+      const ids = (preloadedCity.aggregatedCities ?? [])
+        .map((city) => city.id.trim())
+        .filter((id) => id.length > 0);
       if (ids.length === 0) {
-        setActiveSponsors([]);
         return () => {
           cancelled = true;
         };
       }
-      void fetchSponsorsByCityIdsAsync(ids).then((sponsors) => {
-        if (!cancelled) setActiveSponsors(sponsors);
-      });
+      const territory =
+        preloadedCity.virtualMode === 'around_me' && preloadedCity.explorationRadiusKm
+          ? {
+              center: preloadedCity.coords,
+              radiusKm: preloadedCity.explorationRadiusKm,
+            }
+          : null;
+      void fetchSponsorsByCityIdsAsync(ids, territory).then(applySponsors, clearSponsors);
       return () => {
         cancelled = true;
       };
     }
 
-    setActiveSponsors([]);
     return () => {
       cancelled = true;
     };
-  }, [cityId, preloadedCity]);
+  }, [cityId, hasValidPreloadedCity, preloadedCity]);
 
   const isAdmin = user.role === 'admin_all' || user.role === 'admin_limited';
 
   const visibleAllPois = useMemo(() => {
-    if (!city || !city.details.allPois) return [];
-    return city.details.allPois.filter((p) => (p.status || 'published') === 'published');
+    const allPois = city?.details.allPois;
+    if (!allPois) return [];
+    return allPois.filter((p) => (p.status || 'published') === 'published');
   }, [city]);
 
   const openSuggestionModal = (type: SuggestionType, prefilledName?: string) => {
@@ -362,6 +375,10 @@ export const CityDetailContent: React.FC<CityDetailContentProps> = ({
   };
 
   // 3.5 STRICT DB-DRIVEN HERO
+  if (!loading && !city && hookData.error === CITY_CATALOG_UNAVAILABLE_MESSAGE) {
+    return <CityCatalogUnavailableNotice onBack={onBack} />;
+  }
+
   if (loading || !city)
     return (
       <div className="h-[600px] flex items-center justify-center">
@@ -431,6 +448,7 @@ export const CityDetailContent: React.FC<CityDetailContentProps> = ({
               <React.Fragment key={tab.id}>
                 <button
                   type="button"
+                  aria-pressed={isActive}
                   onClick={() => handleTabChange(tab.id)}
                   className={`flex-shrink-0 py-3 px-3 text-sm font-bold uppercase tracking-wider transition-all relative group whitespace-nowrap ${isActive ? 'text-orange-500' : 'text-yellow-400 hover:text-orange-500'}`}
                 >
@@ -456,6 +474,7 @@ export const CityDetailContent: React.FC<CityDetailContentProps> = ({
               <button
                 type="button"
                 key={tab.id}
+                aria-pressed={isActive}
                 onClick={() => handleTabChange(tab.id)}
                 className={`flex flex-col items-center justify-center p-1 rounded-lg border transition-all min-h-11 h-11 ${isActive ? 'bg-orange-500/10 border-orange-500 text-orange-500 shadow-lg' : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-orange-500'}`}
               >
@@ -476,6 +495,7 @@ export const CityDetailContent: React.FC<CityDetailContentProps> = ({
               <button
                 type="button"
                 key={tab.id}
+                aria-pressed={isActive}
                 onClick={() => handleTabChange(tab.id)}
                 className={`col-start-5 row-start-1 row-span-2 flex flex-col items-center justify-center rounded-xl border transition-all shadow-md active:scale-95 ${isActive ? 'bg-indigo-600 border-indigo-400 text-white' : 'bg-slate-800 border-slate-700 text-slate-300'}`}
               >
@@ -550,14 +570,26 @@ export const CityDetailContent: React.FC<CityDetailContentProps> = ({
           onAddToItinerary={onAddToItinerary}
           user={user}
           onOpenAuth={onOpenAuth}
-          onSuggestEdit={(name) => openSuggestionModal('edit_info', name)}
+          onSuggestEdit={(name, kind) => {
+            if (!city) return;
+            if (kind === 'guide' || kind === 'operator') {
+              openModal('sponsor', {
+                sponsorType: kind === 'operator' ? 'TOUR_OPERATOR' : 'TOUR_GUIDE',
+                cityId: city.id,
+                cityName: city.name,
+                sponsorPublicName: name,
+              });
+              return;
+            }
+            openSuggestionModal('edit_info', name);
+          }}
         />
       )}
       <ProvinceModal
         isOpen={activeModal === 'province'}
         onClose={() => setActiveModal('none')}
         currentCity={city}
-        onSelectCity={(id) => onSwitchCity && onSwitchCity(id)}
+        onSelectCity={(id) => onSwitchCity(id)}
         liveManifest={cityManifest}
         onToggleMerge={handleMergeTrigger}
         isMergeActive={isVirtual}
