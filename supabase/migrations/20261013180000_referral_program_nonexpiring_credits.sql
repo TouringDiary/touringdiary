@@ -10,14 +10,18 @@
 -- supabase/migrations e config.toml ha [db.migrations] enabled, schema_paths
 -- vuoto: il percorso previsto è la CLI del package supabase 2.118.0
 -- (db push, db reset, migration up). Non c'è uno script npm che li applichi.
--- Il sorgente di legacyApplyMigrationFile non è nel repository. Dalla 2.115
--- l'apply è passato a una pipeline che non è, da sola, un blocco transazionale;
--- una CLI precedente avvolgeva il file e un COMMIT interno chiudeva quel
--- blocco. Quale dei due faccia la 2.118.0 non è stato letto dal sorgente.
--- BEGIN e COMMIT restano perché toglierli o tenerli senza quel sorgente
--- sarebbe una scelta. Non sono una prova che l'applicazione sia atomica.
--- COMMIT è l'ultima istruzione. Se una transazione è già aperta, BEGIN non
--- ne apre un'altra e COMMIT chiude quella esterna.
+-- Il package avvia @supabase/cli-windows-x64 2.118.0. Il runner è nel
+-- binario, non in un sorgente TypeScript del repository. Un file che contiene
+-- BEGIN o COMMIT non entra nel batch: ogni istruzione è un exec. Il pool ha
+-- max 1 e il rilascio non invia ROLLBACK, quindi la transazione del file resta
+-- sulla stessa sessione. L'INSERT in schema_migrations sta dopo l'ultima
+-- istruzione. Se COMMIT riesce e quell'INSERT fallisce, il runner invia
+-- ROLLBACK e ripropaga l'errore: il COMMIT non si annulla e la versione non
+-- risulta registrata. Un errore prima del COMMIT, con la transazione ancora
+-- aperta, è seguito dallo stesso ROLLBACK. Non è un'esecuzione su PostgreSQL.
+-- BEGIN e COMMIT del file non dichiarano atomica l'applicazione.
+-- Se una transazione è già aperta, BEGIN non ne apre un'altra e COMMIT chiude
+-- quella esterna. Prima del file il runner esegue RESET ALL, che non la chiude.
 -- PostgreSQL non permette di usare un valore enum aggiunto nella stessa
 -- transazione che lo crea, nemmeno se ADD VALUE sta prima di un BEGIN interno.
 -- Questo script non aggiunge il valore: richiede che sia già presente.
@@ -44,7 +48,7 @@ BEGIN;
 -- Stessa sessione, stesso pg_get_expr: la grafia non è fissata a priori.
 -- Un CHECK, una policy o un indice omonimi passano solo se il server
 -- decompila la stessa espressione del campione creato qui.
-CREATE TEMP TABLE pg_temp.referral_expr_probe (
+CREATE TEMP TABLE referral_expr_probe (
   invitee_id uuid,
   inviter_id uuid,
   flash_amount integer,
@@ -636,12 +640,12 @@ BEGIN
     index_info.indisready,
     index_info.indnkeyatts,
     index_info.indnatts,
-    (index_info.indkey::smallint[])[1],
-    (index_info.indoption::smallint[])[1],
+    index_info.indkey[0],
+    index_info.indoption[0],
     access_method.amname,
     opclass.opcname,
     opclass_namespace.nspname,
-    (index_info.indcollation::oid[])[1],
+    index_info.indcollation[0],
     pg_get_expr(index_info.indexprs, index_info.indrelid),
     pg_get_expr(index_info.indpred, index_info.indrelid),
     index_info.indisexclusion,
@@ -659,7 +663,10 @@ BEGIN
   JOIN pg_class AS table_rel ON table_rel.oid = index_info.indrelid
   JOIN pg_namespace AS namespace_info ON namespace_info.oid = table_rel.relnamespace
   JOIN pg_am AS access_method ON access_method.oid = index_rel.relam
-  JOIN pg_opclass AS opclass ON opclass.oid = (index_info.indclass::oid[])[1]
+  -- int2vector e oidvector sono 0-based. Il cast con [1] salta l'unica
+  -- chiave: l'opclass non combacia, la riga sparisce e espressione e
+  -- predicato risultano assenti anche se l'indice è stato creato.
+  JOIN pg_opclass AS opclass ON opclass.oid = index_info.indclass[0]
   JOIN pg_namespace AS opclass_namespace ON opclass_namespace.oid = opclass.opcnamespace
   WHERE namespace_info.nspname = 'public'
     AND table_rel.relname = 'profiles'
@@ -872,7 +879,7 @@ END;
 $referral_flag_later_trigger$;
 
 CREATE OR REPLACE FUNCTION public.redeem_referral_code(code_input text)
-RETURNS json
+RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
@@ -889,21 +896,21 @@ DECLARE
     v_constraint text;
 BEGIN
     IF v_caller IS NULL THEN
-        RETURN json_build_object(
+        RETURN jsonb_build_object(
             'success', false,
             'message', 'Accedi per riscattare il codice.'
         );
     END IF;
 
     IF NOT COALESCE(public.referral_program_enabled(), false) THEN
-        RETURN json_build_object(
+        RETURN jsonb_build_object(
             'success', false,
             'message', 'La funzione Porta un Amico è temporaneamente disattivata.'
         );
     END IF;
 
     IF v_code = '' THEN
-        RETURN json_build_object(
+        RETURN jsonb_build_object(
             'success', false,
             'message', 'Inserisci un codice invito.'
         );
@@ -928,7 +935,7 @@ BEGIN
     END IF;
 
     IF v_matches <> 1 OR v_inviter IS NULL THEN
-        RETURN json_build_object(
+        RETURN jsonb_build_object(
             'success', false,
             'message', 'Codice invito non valido.'
         );
@@ -948,14 +955,14 @@ BEGIN
     WHERE id = v_caller;
 
     IF NOT FOUND THEN
-        RETURN json_build_object(
+        RETURN jsonb_build_object(
             'success', false,
             'message', 'Profilo non trovato.'
         );
     END IF;
 
     IF v_inviter = v_caller THEN
-        RETURN json_build_object(
+        RETURN jsonb_build_object(
             'success', false,
             'message', 'Non puoi usare il tuo codice invito.'
         );
@@ -965,7 +972,7 @@ BEGIN
        OR EXISTS (
            SELECT 1 FROM public.referral_credit_grants WHERE invitee_id = v_caller
        ) THEN
-        RETURN json_build_object(
+        RETURN jsonb_build_object(
             'success', false,
             'message', 'Hai già riscattato un codice invito.'
         );
@@ -981,7 +988,7 @@ BEGIN
         FROM public.profiles
         WHERE id = v_inviter
        ) IS DISTINCT FROM v_code THEN
-        RETURN json_build_object(
+        RETURN jsonb_build_object(
             'success', false,
             'message', 'Codice invito non valido.'
         );
@@ -1025,7 +1032,7 @@ BEGIN
             jsonb_build_object('role', 'inviter', 'grant_id', v_grant, 'invitee_id', v_caller)
         );
 
-    RETURN json_build_object(
+    RETURN jsonb_build_object(
         'success', true,
         'message', 'Codice riscattato. I crediti sono stati aggiunti al wallet AI.',
         'inviter_id', v_inviter
@@ -1034,7 +1041,7 @@ EXCEPTION
     WHEN unique_violation THEN
         GET STACKED DIAGNOSTICS v_constraint = CONSTRAINT_NAME;
         IF v_constraint IS NOT DISTINCT FROM 'referral_credit_grants_invitee_unique' THEN
-            RETURN json_build_object(
+            RETURN jsonb_build_object(
                 'success', false,
                 'message', 'Hai già riscattato un codice invito.'
             );
@@ -1181,6 +1188,14 @@ BEGIN
     );
 END;
 $$;
+
+-- 20260530120000 revoca PUBLIC e concede authenticated e service_role.
+-- Non revoca un grant nominativo ad anon. CREATE OR REPLACE lo conserva.
+-- Il corpo rifiuta auth.uid() nullo. L'ospite consuma con consume_ai_credits,
+-- non legge il saldo qui. Il controllo finale esige che anon non esegua
+-- questa funzione. PUBLIC e il grant nominativo si tolgono; authenticated,
+-- service_role e il proprietario restano.
+REVOKE ALL ON FUNCTION public.get_current_ai_quota(uuid) FROM PUBLIC, anon;
 
 CREATE OR REPLACE FUNCTION public.consume_ai_credits(
     p_user_id uuid,
@@ -1506,12 +1521,21 @@ WHERE NOT EXISTS (
     SELECT 1 FROM public.system_messages WHERE key = 'referral_program_disabled'
 );
 
--- CREATE OR REPLACE conserva proprietario e ACL. Qui si rifiuta solo ciò
--- che il catalogo può smentire: defininer assente, search_path diverso,
--- proprietario anon/authenticated/service_role, EXECUTE di redeem e degli
--- importi diverso dal GRANT di questo file. I grant già presenti di
--- get_current_ai_quota e consume_ai_credits non vengono revocati: il nome
--- del ruolo di migrazione non è nel repository.
+-- CREATE OR REPLACE conserva proprietario e ACL. Il blocco non confronta
+-- l'ACL con il testo dei GRANT. Legge il catalogo: SECURITY DEFINER,
+-- search_path public, pg_temp, proprietario diverso da anon, authenticated
+-- e service_role. has_function_privilege esige l'EXECUTE effettivo di
+-- redeem_referral_code, referral_program_enabled, referral_prize_amount,
+-- get_current_ai_quota e consume_ai_credits per anon, authenticated e
+-- service_role, e l'EXECUTE degli helper per il proprietario della funzione
+-- che li chiama. Include PUBLIC e le appartenenze ai ruoli. Gli altri ruoli
+-- non sono elencati e pg_auth_members non è letto a parte.
+-- L'EXECUTE effettivo di anon, in questo blocco, comprende PUBLIC, il grant
+-- nominativo e l'eredità. Un giro ricorsivo delle membership non è aggiunto:
+-- non è stato confrontato col catalogo e non sostituisce has_function_privilege.
+-- get_current_ai_quota è revocata solo a PUBLIC e anon, dopo il CREATE OR
+-- REPLACE: authenticated, service_role e il proprietario restano.
+-- consume_ai_credits non è revocata.
 DO $referral_definer_contract$
 DECLARE
   v_fn oid;
@@ -1633,10 +1657,158 @@ BEGIN
      OR NOT has_function_privilege('service_role', 'public.consume_ai_credits(uuid,text,text,text)', 'EXECUTE')
   THEN
     RAISE EXCEPTION
-      'Gli EXECUTE di redeem, flag, saldo o consumo non coincidono per anon, authenticated o service_role, oppure il proprietario SECURITY DEFINER non può eseguire un helper che chiama. has_function_privilege include PUBLIC e le membership. Gli altri ruoli non sono elencati. I grant storici di consumo e saldo non sono stati revocati. CREATE OR REPLACE non cambia il proprietario.'
+      'Gli EXECUTE di redeem, flag, saldo o consumo non coincidono per anon, authenticated o service_role, oppure il proprietario SECURITY DEFINER non può eseguire un helper che chiama. get_current_ai_quota è revocata a PUBLIC e anon; authenticated e service_role restano. consume_ai_credits non è revocata. has_function_privilege legge il privilegio effettivo, compresi PUBLIC e le appartenenze ai ruoli. Gli altri ruoli non sono elencati. CREATE OR REPLACE non cambia il proprietario.'
       USING ERRCODE = 'P0001';
   END IF;
 END;
 $referral_definer_contract$;
+
+-- Il privilegio di tabella non rende visibile la riga. RLS disattiva, superuser,
+-- BYPASSRLS, oppure il proprietario della tabella senza FORCE ROW LEVEL SECURITY.
+-- rolsuper e rolbypassrls non si ereditano. La proprietà non passa ai membri.
+-- Una policy, anche tramite appartenenza ad authenticated, non è interpretata.
+-- profiles_guard_referred_by non è SECURITY DEFINER: nel riscatto legge il grant
+-- come il proprietario di redeem_referral_code.
+-- is_td_admin e increment_global_usage sono preesistenti. Se restano DEFINER,
+-- conta il loro proprietario; se no, conta chi li chiama. Nessun GRANT.
+CREATE FUNCTION pg_temp.owner_sees_table_rows(p_owner oid, p_table regclass)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+AS $$
+  SELECT
+    NOT rel.relrowsecurity
+    OR owner_role.rolsuper
+    OR owner_role.rolbypassrls
+    OR (rel.relowner = p_owner AND NOT rel.relforcerowsecurity)
+  FROM pg_class AS rel
+  JOIN pg_roles AS owner_role ON owner_role.oid = p_owner
+  WHERE rel.oid = p_table;
+$$;
+
+DO $referral_owner_relations$
+DECLARE
+  v_redeem oid;
+  v_enabled oid;
+  v_prize oid;
+  v_quota oid;
+  v_consume oid;
+  v_admin oid;
+  v_admin_definer boolean;
+  v_profile_reader oid;
+  v_usage oid;
+  v_usage_definer boolean;
+  v_usage_writer oid;
+  v_privilege record;
+  v_visible record;
+BEGIN
+  SELECT fn.proowner INTO v_redeem
+  FROM pg_proc AS fn
+  WHERE fn.oid = 'public.redeem_referral_code(text)'::regprocedure;
+  SELECT fn.proowner INTO v_enabled
+  FROM pg_proc AS fn
+  WHERE fn.oid = 'public.referral_program_enabled()'::regprocedure;
+  SELECT fn.proowner INTO v_prize
+  FROM pg_proc AS fn
+  WHERE fn.oid = 'public.referral_prize_amount(text,integer)'::regprocedure;
+  SELECT fn.proowner INTO v_quota
+  FROM pg_proc AS fn
+  WHERE fn.oid = 'public.get_current_ai_quota(uuid)'::regprocedure;
+  SELECT fn.proowner INTO v_consume
+  FROM pg_proc AS fn
+  WHERE fn.oid = 'public.consume_ai_credits(uuid,text,text,text)'::regprocedure;
+  SELECT fn.proowner, fn.prosecdef INTO v_admin, v_admin_definer
+  FROM pg_proc AS fn
+  WHERE fn.oid = 'public.is_td_admin(uuid)'::regprocedure;
+  SELECT fn.proowner, fn.prosecdef INTO v_usage, v_usage_definer
+  FROM pg_proc AS fn
+  WHERE fn.oid = 'public.increment_global_usage(uuid,text,text)'::regprocedure;
+
+  IF v_redeem IS NULL OR v_enabled IS NULL OR v_prize IS NULL
+     OR v_quota IS NULL OR v_consume IS NULL
+     OR v_admin IS NULL OR v_usage IS NULL THEN
+    RAISE EXCEPTION
+      'Proprietario non leggibile per redeem, helper, saldo, consumo, is_td_admin o increment_global_usage.'
+      USING ERRCODE = 'P0001';
+  END IF;
+
+  v_profile_reader := CASE WHEN v_admin_definer THEN v_admin ELSE v_quota END;
+  v_usage_writer := CASE WHEN v_usage_definer THEN v_usage ELSE v_consume END;
+
+  IF has_function_privilege(v_redeem, 'auth.uid()', 'EXECUTE') IS NOT TRUE
+     OR has_function_privilege(v_quota, 'auth.uid()', 'EXECUTE') IS NOT TRUE
+     OR has_function_privilege(v_consume, 'auth.uid()', 'EXECUTE') IS NOT TRUE THEN
+    RAISE EXCEPTION
+      'Il proprietario di redeem, saldo o consumo non può eseguire auth.uid(). Nessun GRANT è stato aggiunto.'
+      USING ERRCODE = 'P0001';
+  END IF;
+
+  FOR v_privilege IN
+    SELECT needed.owner_oid, needed.relation, needed.privilege
+    FROM (VALUES
+      (v_redeem, 'public.profiles', 'SELECT'),
+      (v_redeem, 'public.profiles', 'UPDATE'),
+      (v_redeem, 'public.referral_credit_grants', 'SELECT'),
+      (v_redeem, 'public.referral_credit_grants', 'INSERT'),
+      (v_redeem, 'public.user_ai_credits', 'INSERT'),
+      (v_enabled, 'public.platform_feature_flags', 'SELECT'),
+      (v_prize, 'public.platform_feature_flags', 'SELECT'),
+      (v_quota, 'public.subscriptions', 'SELECT'),
+      (v_quota, 'public.pricing_versions', 'SELECT'),
+      (v_quota, 'public.ai_global_usage', 'SELECT'),
+      (v_quota, 'public.user_ai_credits', 'SELECT'),
+      (v_consume, 'public.global_settings', 'SELECT'),
+      (v_consume, 'public.ai_global_usage', 'SELECT'),
+      (v_consume, 'public.profiles', 'SELECT'),
+      (v_consume, 'public.subscriptions', 'SELECT'),
+      (v_consume, 'public.pricing_versions', 'SELECT'),
+      (v_consume, 'public.user_ai_credits', 'SELECT'),
+      (v_consume, 'public.user_ai_credits', 'UPDATE'),
+      (v_profile_reader, 'public.profiles', 'SELECT'),
+      (v_usage_writer, 'public.ai_global_usage', 'INSERT'),
+      (v_usage_writer, 'public.ai_global_usage', 'UPDATE')
+    ) AS needed(owner_oid, relation, privilege)
+  LOOP
+    IF has_table_privilege(v_privilege.owner_oid, v_privilege.relation, v_privilege.privilege) IS NOT TRUE THEN
+      RAISE EXCEPTION
+        'Privilegio % mancante su % per il proprietario %. SELECT FOR UPDATE esige UPDATE. Nessun GRANT è stato aggiunto.',
+        v_privilege.privilege, v_privilege.relation, v_privilege.owner_oid
+        USING ERRCODE = 'P0001';
+    END IF;
+  END LOOP;
+
+  FOR v_visible IN
+    SELECT needed.owner_oid, needed.relation
+    FROM (VALUES
+      (v_redeem, 'public.profiles'),
+      (v_redeem, 'public.referral_credit_grants'),
+      (v_redeem, 'public.user_ai_credits'),
+      (v_enabled, 'public.platform_feature_flags'),
+      (v_prize, 'public.platform_feature_flags'),
+      (v_quota, 'public.subscriptions'),
+      (v_quota, 'public.pricing_versions'),
+      (v_quota, 'public.ai_global_usage'),
+      (v_quota, 'public.user_ai_credits'),
+      (v_consume, 'public.global_settings'),
+      (v_consume, 'public.ai_global_usage'),
+      (v_consume, 'public.profiles'),
+      (v_consume, 'public.subscriptions'),
+      (v_consume, 'public.pricing_versions'),
+      (v_consume, 'public.user_ai_credits'),
+      (v_profile_reader, 'public.profiles'),
+      (v_usage_writer, 'public.ai_global_usage')
+    ) AS needed(owner_oid, relation)
+  LOOP
+    IF pg_temp.owner_sees_table_rows(v_visible.owner_oid, v_visible.relation::regclass) IS NOT TRUE THEN
+      RAISE EXCEPTION
+        'RLS può nascondere % al proprietario %. profiles_guard_referred_by durante il riscatto legge referral_credit_grants come il proprietario di redeem_referral_code. Il privilegio di tabella non dimostra la riga. Condizione richiesta: RLS disattiva, rolsuper, rolbypassrls, oppure proprietà senza FORCE ROW LEVEL SECURITY. Le policy non sono interpretate. Nessun GRANT è stato aggiunto.',
+        v_visible.relation, v_visible.owner_oid
+        USING ERRCODE = 'P0001';
+    END IF;
+  END LOOP;
+END;
+$referral_owner_relations$;
+
+DROP FUNCTION pg_temp.owner_sees_table_rows(oid, regclass);
 
 COMMIT;

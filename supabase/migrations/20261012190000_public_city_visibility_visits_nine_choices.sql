@@ -1,13 +1,437 @@
 -- Visibilità pubblica, visite conservate, nove scelte di cancellazione città.
 -- Non applicata al database remoto da questo intervento.
 -- I file stanno in supabase/migrations. config.toml abilita [db.migrations]
--- con schema_paths vuoto. Il package è supabase 2.118.0. Il sorgente della
--- funzione che applica un file non è nel repository: dalla 2.115 la pipeline
--- non è un blocco transazionale, una CLI precedente avvolgeva il file.
--- BEGIN e COMMIT restano. Non dimostrano che l'applicazione sia atomica.
--- COMMIT è l'ultima istruzione: se una transazione è già aperta, la chiude.
+-- con schema_paths vuoto. Il package è supabase 2.118.0. dist/supabase.js
+-- avvia solo il binario: la funzione che applica un file non è nel repository.
+-- Note pubbliche sulla 2.115 e sulla 2.116 descrivono una pipeline che non è
+-- un blocco transazionale. Una nota Supabase dice che un COMMIT dentro il
+-- file può lasciare le istruzioni già eseguite. Nessuna delle due è stata
+-- riprodotta su questo binario 2.118.0. BEGIN e COMMIT restano e non
+-- dimostrano l'atomicità. COMMIT è l'ultima istruzione: se una transazione
+-- è già aperta, la chiude.
 
 BEGIN;
+
+-- GET /:cityId/details legge sei tabelle con il client service_role.
+-- Il nome del ruolo non dimostra rolbypassrls. Se il ruolo manca o non
+-- aggira la RLS, ci si ferma prima di ogni modifica. Non si altera il ruolo.
+DO $int09_service_role_bypass$
+DECLARE
+  v_bypass boolean;
+BEGIN
+  SELECT rolbypassrls
+  INTO v_bypass
+  FROM pg_roles
+  WHERE rolname = 'service_role';
+  IF NOT FOUND OR v_bypass IS DISTINCT FROM true THEN
+    RAISE EXCEPTION
+      'service_role è assente da pg_roles oppure rolbypassrls non è true. Nessuna funzione, privilegio, policy o vincolo viene modificato.'
+      USING ERRCODE = 'P0001';
+  END IF;
+END;
+$int09_service_role_bypass$;
+
+-- Policy restrittive, FK e PK delle visite, EXECUTE di authenticated.
+-- Solo lettura del catalogo, prima di ogni modifica di questo file.
+-- Il controllo che la RLS sia attiva resta dopo ENABLE ROW LEVEL SECURITY:
+-- dipende da quell'ALTER.
+DO $int09_before_policy_and_fk$
+DECLARE
+  v_def text;
+  v_pk_count integer;
+  v_pk_cols text[];
+BEGIN
+  IF EXISTS (
+    SELECT 1
+    FROM pg_policy AS pol
+    JOIN pg_class AS rel ON rel.oid = pol.polrelid
+    JOIN pg_namespace AS namespace_info ON namespace_info.oid = rel.relnamespace
+    WHERE namespace_info.nspname = 'public'
+      AND rel.relname = ANY (ARRAY[
+        'pois', 'shops', 'city_events', 'city_services',
+        'city_guides', 'city_tour_operators', 'city_people'
+      ])
+      AND NOT pol.polpermissive
+      AND pol.polcmd IN ('r', '*')
+  ) THEN
+    RAISE EXCEPTION
+      'Una policy restrittiva di lettura sulle sette tabelle può negare la lettura pubblica. La migration si ferma prima di ogni modifica.'
+      USING ERRCODE = 'P0001';
+  END IF;
+
+  SELECT pg_get_constraintdef(fk.oid)
+  INTO v_def
+  FROM pg_constraint AS fk
+  JOIN pg_attribute AS source_att
+    ON source_att.attrelid = fk.conrelid
+   AND source_att.attnum = fk.conkey[1]
+  JOIN pg_class AS target ON target.oid = fk.confrelid
+  JOIN pg_namespace AS target_ns ON target_ns.oid = target.relnamespace
+  JOIN pg_attribute AS target_att
+    ON target_att.attrelid = fk.confrelid
+   AND target_att.attnum = fk.confkey[1]
+  WHERE fk.conname = 'user_visited_cities_city_id_fkey'
+    AND fk.conrelid = 'public.user_visited_cities'::regclass
+    AND fk.contype = 'f'
+    AND fk.convalidated
+    AND cardinality(fk.conkey) = 1
+    AND cardinality(fk.confkey) = 1
+    AND source_att.attname = 'city_id'
+    AND source_att.attnotnull
+    AND target_ns.nspname = 'public'
+    AND target.relname = 'cities'
+    AND target_att.attname = 'id'
+    AND fk.confdeltype = 'c';
+  IF to_regprocedure('public.is_td_admin(uuid)') IS NULL
+     OR to_regprocedure('auth.uid()') IS NULL THEN
+    RAISE EXCEPTION
+      'is_td_admin(uuid) o auth.uid() non è nel catalogo. Le policy autenticate non vengono create e nessuna policy viene eliminata.'
+      USING ERRCODE = 'P0001';
+  END IF;
+  IF NOT has_function_privilege('authenticated', 'public.is_td_admin(uuid)', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'auth.uid()', 'EXECUTE') THEN
+    RAISE EXCEPTION
+      'authenticated non può eseguire is_td_admin(uuid) o auth.uid(). Nessun privilegio viene concesso e nessuna policy viene eliminata.'
+      USING ERRCODE = 'P0001';
+  END IF;
+  IF v_def IS NULL OR position('ON DELETE CASCADE' IN v_def) = 0 THEN
+    RAISE EXCEPTION
+      'user_visited_cities_city_id_fkey non è la foreign key validata di city_id verso cities.id ON DELETE CASCADE. Il vincolo non viene rimosso. Definizione: %',
+      COALESCE(v_def, '(assente)')
+      USING ERRCODE = 'P0001';
+  END IF;
+  SELECT count(*)
+  INTO v_pk_count
+  FROM pg_constraint AS pk
+  WHERE pk.conrelid = 'public.user_visited_cities'::regclass
+    AND pk.contype = 'p';
+  SELECT array_agg(att.attname::text ORDER BY key.ordinality)
+  INTO v_pk_cols
+  FROM pg_constraint AS pk
+  CROSS JOIN LATERAL unnest(pk.conkey) WITH ORDINALITY AS key(attnum, ordinality)
+  JOIN pg_attribute AS att
+    ON att.attrelid = pk.conrelid
+   AND att.attnum = key.attnum
+   AND NOT att.attisdropped
+  WHERE pk.conrelid = 'public.user_visited_cities'::regclass
+    AND pk.contype = 'p';
+  IF v_pk_count IS DISTINCT FROM 1
+     OR v_pk_cols IS DISTINCT FROM ARRAY['user_id', 'city_id']::text[] THEN
+    RAISE EXCEPTION
+      'La chiave primaria di user_visited_cities non è esattamente (user_id, city_id). Il vincolo non viene rimosso. Colonne: %.',
+      COALESCE(v_pk_cols::text, '(assente)')
+      USING ERRCODE = 'P0001';
+  END IF;
+END;
+$int09_before_policy_and_fk$;
+
+-- Funzioni già nel catalogo. Non si concede EXECUTE.
+-- Prima di ogni CREATE, REVOKE, GRANT, DROP e ALTER di questo file.
+-- int09_parse_city_delete_options non è fra questi: questo file la ricrea
+-- e il GRANT al proprietario di delete_city_admin resta dopo quel CREATE.
+DO $int09_existing_execute$
+DECLARE
+  v_owner name;
+  v_sig text;
+  v_callee text;
+  v_definer boolean;
+BEGIN
+  IF to_regprocedure('public.delete_city_admin(text,jsonb)') IS NULL THEN
+    RAISE EXCEPTION
+      'delete_city_admin non è nel catalogo. Nessuna policy viene eliminata.'
+      USING ERRCODE = 'P0001';
+  END IF;
+  v_owner := NULL;
+  SELECT owner_role.rolname
+  INTO v_owner
+  FROM pg_proc AS fn
+  JOIN pg_roles AS owner_role ON owner_role.oid = fn.proowner
+  WHERE fn.oid = 'public.delete_city_admin(text,jsonb)'::regprocedure;
+  IF v_owner IS NULL THEN
+    RAISE EXCEPTION 'delete_city_admin non ha un proprietario leggibile.'
+      USING ERRCODE = 'P0001';
+  END IF;
+  FOREACH v_sig IN ARRAY ARRAY[
+    'public.assert_td_admin_all()',
+    'public.int09_revoke_photo_submission_assignments_for_city(text)',
+    'public.delete_city_patron_gallery_photo_with_assignment(uuid)',
+    'public.revoke_patron_primary_image_assignment(text)',
+    'public.append_entity_image_history_trusted(text,uuid,uuid,text,text,text,text,text,public.image_asset_status,public.image_asset_status,uuid,text,text,boolean,jsonb)',
+    'public.handle_city_deleted_for_sponsors(text)',
+    'public.delete_city_person_with_image_cleanup(uuid)',
+    'public.delete_poi_with_image_cleanup(text)'
+  ]
+  LOOP
+    IF to_regprocedure(v_sig) IS NULL
+       OR NOT has_function_privilege(v_owner, to_regprocedure(v_sig), 'EXECUTE') THEN
+      RAISE EXCEPTION
+        'Il proprietario di delete_city_admin (%) non può eseguire %. Nessun privilegio viene concesso e nessuna policy viene eliminata.',
+        v_owner, v_sig
+        USING ERRCODE = 'P0001';
+    END IF;
+  END LOOP;
+  -- handle_city_deleted_for_sponsors non chiama altre funzioni: non è nel ciclo
+  -- annidato. Il corpo è SECURITY DEFINER e l'UPDATE su sponsors è del suo
+  -- proprietario. Se il catalogo non lo è, il ruolo effettivo sarebbe quello
+  -- di delete_city_admin. Non si concede nulla.
+  v_definer := NULL;
+  SELECT fn.prosecdef
+  INTO v_definer
+  FROM pg_proc AS fn
+  WHERE fn.oid = to_regprocedure('public.handle_city_deleted_for_sponsors(text)');
+  IF v_definer IS DISTINCT FROM true THEN
+    RAISE EXCEPTION
+      'handle_city_deleted_for_sponsors(text) non è SECURITY DEFINER nel catalogo. L''UPDATE su sponsors non è attribuito al suo proprietario. Nessun privilegio viene concesso e nessuna policy viene eliminata.'
+      USING ERRCODE = 'P0001';
+  END IF;
+  -- delete_city_admin chiama delete_city_patron_gallery_photo_with_assignment.
+  -- Quella funzione, SECURITY DEFINER, chiama revoke_patron_gallery_image_assignment.
+  -- Il controllo è sull'owner del chiamante, senza concedere EXECUTE.
+  IF to_regprocedure('public.delete_city_patron_gallery_photo_with_assignment(uuid)') IS NULL
+     OR to_regprocedure('public.revoke_patron_gallery_image_assignment(uuid)') IS NULL THEN
+    RAISE EXCEPTION
+      'delete_city_patron_gallery_photo_with_assignment(uuid) o revoke_patron_gallery_image_assignment(uuid) non è nel catalogo. Nessun privilegio viene concesso e nessuna policy viene eliminata.'
+      USING ERRCODE = 'P0001';
+  END IF;
+  v_owner := NULL;
+  v_definer := NULL;
+  SELECT owner_role.rolname, fn.prosecdef
+  INTO v_owner, v_definer
+  FROM pg_proc AS fn
+  JOIN pg_roles AS owner_role ON owner_role.oid = fn.proowner
+  WHERE fn.oid = 'public.delete_city_patron_gallery_photo_with_assignment(uuid)'::regprocedure;
+  IF v_definer IS DISTINCT FROM true OR v_owner IS NULL THEN
+    RAISE EXCEPTION
+      'delete_city_patron_gallery_photo_with_assignment(uuid) non è SECURITY DEFINER nel catalogo o non ha un proprietario leggibile. Il controllo non usa un ruolo diverso dal proprietario e nessun privilegio viene concesso.'
+      USING ERRCODE = 'P0001';
+  END IF;
+  IF NOT has_function_privilege(
+       v_owner,
+       'public.revoke_patron_gallery_image_assignment(uuid)',
+       'EXECUTE'
+     ) THEN
+    RAISE EXCEPTION
+      'Il proprietario di delete_city_patron_gallery_photo_with_assignment (%) non può eseguire revoke_patron_gallery_image_assignment(uuid). Nessun privilegio viene concesso e nessuna policy viene eliminata.',
+      COALESCE(v_owner, '(assente)')
+      USING ERRCODE = 'P0001';
+  END IF;
+  -- In SECURITY DEFINER PostgreSQL controlla EXECUTE della funzione chiamata
+  -- con il proprietario di quella che sta eseguendo. Il controllo sul
+  -- proprietario di delete_city_admin non copre append_entity_image_history_trusted
+  -- chiamata da un'altra funzione. Non si concede EXECUTE.
+  FOR v_sig, v_callee IN
+    SELECT caller_sig, callee_sig
+    FROM (VALUES
+      ('public.int09_revoke_photo_submission_assignments_for_city(text)', 'public.append_entity_image_history_trusted(text,uuid,uuid,text,text,text,text,text,public.image_asset_status,public.image_asset_status,uuid,text,text,boolean,jsonb)'),
+      ('public.revoke_patron_gallery_image_assignment(uuid)', 'public.append_entity_image_history_trusted(text,uuid,uuid,text,text,text,text,text,public.image_asset_status,public.image_asset_status,uuid,text,text,boolean,jsonb)'),
+      ('public.revoke_patron_primary_image_assignment(text)', 'public.append_entity_image_history_trusted(text,uuid,uuid,text,text,text,text,text,public.image_asset_status,public.image_asset_status,uuid,text,text,boolean,jsonb)'),
+      ('public.delete_poi_with_image_cleanup(text)', 'public.append_entity_image_history_trusted(text,uuid,uuid,text,text,text,text,text,public.image_asset_status,public.image_asset_status,uuid,text,text,boolean,jsonb)'),
+      ('public.delete_city_person_with_image_cleanup(uuid)', 'public.append_entity_image_history_trusted(text,uuid,uuid,text,text,text,text,text,public.image_asset_status,public.image_asset_status,uuid,text,text,boolean,jsonb)'),
+      ('public.append_entity_image_history_trusted(text,uuid,uuid,text,text,text,text,text,public.image_asset_status,public.image_asset_status,uuid,text,text,boolean,jsonb)', 'auth.uid()'),
+      ('public.delete_city_patron_gallery_photo_with_assignment(uuid)', 'public.is_service_role()'),
+      ('public.delete_city_patron_gallery_photo_with_assignment(uuid)', 'public.is_td_admin(uuid)'),
+      ('public.delete_city_patron_gallery_photo_with_assignment(uuid)', 'auth.uid()'),
+      ('public.revoke_patron_gallery_image_assignment(uuid)', 'public.is_service_role()'),
+      ('public.revoke_patron_gallery_image_assignment(uuid)', 'public.is_td_admin(uuid)'),
+      ('public.revoke_patron_gallery_image_assignment(uuid)', 'auth.uid()'),
+      ('public.revoke_patron_primary_image_assignment(text)', 'public.is_service_role()'),
+      ('public.revoke_patron_primary_image_assignment(text)', 'public.is_td_admin(uuid)'),
+      ('public.revoke_patron_primary_image_assignment(text)', 'auth.uid()'),
+      ('public.delete_poi_with_image_cleanup(text)', 'public.is_service_role()'),
+      ('public.delete_poi_with_image_cleanup(text)', 'public.is_td_admin(uuid)'),
+      ('public.delete_poi_with_image_cleanup(text)', 'auth.uid()'),
+      ('public.delete_city_person_with_image_cleanup(uuid)', 'public.is_service_role()'),
+      ('public.delete_city_person_with_image_cleanup(uuid)', 'public.is_td_admin(uuid)'),
+      ('public.delete_city_person_with_image_cleanup(uuid)', 'auth.uid()')
+    ) AS nested_call(caller_sig, callee_sig)
+  LOOP
+    IF to_regprocedure(v_sig) IS NULL OR to_regprocedure(v_callee) IS NULL THEN
+      RAISE EXCEPTION
+        'Chiamata annidata assente dal catalogo: % chiama %. Nessun privilegio viene concesso e nessuna policy viene eliminata.',
+        v_sig, v_callee
+        USING ERRCODE = 'P0001';
+    END IF;
+    v_owner := NULL;
+    v_definer := NULL;
+    SELECT owner_role.rolname, fn.prosecdef
+    INTO v_owner, v_definer
+    FROM pg_proc AS fn
+    JOIN pg_roles AS owner_role ON owner_role.oid = fn.proowner
+    WHERE fn.oid = to_regprocedure(v_sig);
+    IF v_definer IS DISTINCT FROM true OR v_owner IS NULL THEN
+      RAISE EXCEPTION
+        '% non è SECURITY DEFINER nel catalogo o non ha un proprietario leggibile. L''EXECUTE della funzione chiamata non viene attribuito a un altro ruolo e nessun privilegio viene concesso.',
+        v_sig
+        USING ERRCODE = 'P0001';
+    END IF;
+    IF NOT has_function_privilege(v_owner, to_regprocedure(v_callee), 'EXECUTE') THEN
+      RAISE EXCEPTION
+        'Il proprietario di % (%) non può eseguire %. Il controllo è sul proprietario del chiamante SECURITY DEFINER. Nessun privilegio viene concesso e nessuna policy viene eliminata.',
+        v_sig,
+        COALESCE(v_owner, '(assente)'),
+        v_callee
+        USING ERRCODE = 'P0001';
+    END IF;
+  END LOOP;
+  v_definer := NULL;
+  SELECT fn.prosecdef
+  INTO v_definer
+  FROM pg_proc AS fn
+  WHERE fn.oid = to_regprocedure('public.is_td_admin(uuid)');
+  IF v_definer IS DISTINCT FROM true THEN
+    RAISE EXCEPTION
+      'is_td_admin(uuid) non è SECURITY DEFINER nel catalogo. Il SELECT su profiles non è attribuito al suo proprietario. Nessun privilegio viene concesso e nessuna policy viene eliminata.'
+      USING ERRCODE = 'P0001';
+  END IF;
+  v_owner := NULL;
+  v_definer := NULL;
+  SELECT owner_role.rolname, fn.prosecdef
+  INTO v_owner, v_definer
+  FROM pg_proc AS fn
+  JOIN pg_roles AS owner_role ON owner_role.oid = fn.proowner
+  WHERE fn.oid = 'public.assert_td_admin_all()'::regprocedure;
+  IF v_definer IS DISTINCT FROM true OR v_owner IS NULL THEN
+    RAISE EXCEPTION
+      'assert_td_admin_all() non è SECURITY DEFINER nel catalogo o non ha un proprietario leggibile. Nessun privilegio viene concesso e nessuna policy viene eliminata.'
+      USING ERRCODE = 'P0001';
+  END IF;
+  IF to_regprocedure('public.is_service_role()') IS NULL
+     OR NOT has_function_privilege(v_owner, 'public.is_service_role()', 'EXECUTE')
+     OR NOT has_function_privilege(v_owner, 'auth.uid()', 'EXECUTE') THEN
+    RAISE EXCEPTION
+      'Il proprietario di assert_td_admin_all non può eseguire is_service_role() o auth.uid(). Nessun privilegio viene concesso e nessuna policy viene eliminata.'
+      USING ERRCODE = 'P0001';
+  END IF;
+  IF to_regprocedure('public.relink_orphaned_city_content(text)') IS NULL THEN
+    RAISE EXCEPTION
+      'relink_orphaned_city_content non è nel catalogo. Nessuna policy viene eliminata.'
+      USING ERRCODE = 'P0001';
+  END IF;
+  v_owner := NULL;
+  v_definer := NULL;
+  SELECT owner_role.rolname, fn.prosecdef
+  INTO v_owner, v_definer
+  FROM pg_proc AS fn
+  JOIN pg_roles AS owner_role ON owner_role.oid = fn.proowner
+  WHERE fn.oid = 'public.relink_orphaned_city_content(text)'::regprocedure;
+  IF v_definer IS DISTINCT FROM true OR v_owner IS NULL THEN
+    RAISE EXCEPTION
+      'relink_orphaned_city_content(text) non è SECURITY DEFINER nel catalogo o non ha un proprietario leggibile. Nessun privilegio viene concesso e nessuna policy viene eliminata.'
+      USING ERRCODE = 'P0001';
+  END IF;
+  IF NOT has_function_privilege(v_owner, 'public.assert_td_admin_all()', 'EXECUTE') THEN
+    RAISE EXCEPTION
+      'Il proprietario di relink_orphaned_city_content (%) non può eseguire assert_td_admin_all(). Nessun privilegio viene concesso. REVOKE FROM PUBLIC non revoca una concessione diretta già presente.',
+      COALESCE(v_owner, '(assente)')
+      USING ERRCODE = 'P0001';
+  END IF;
+END;
+$int09_existing_execute$;
+
+-- Prima di CREATE OR REPLACE. Su una funzione già presente CREATE OR REPLACE
+-- non cambia proprietario né privilegi: si verifica quel proprietario, e che
+-- la sessione possa sostituirla. Se la funzione non c'è, il proprietario sarà
+-- current_user: si verificano CREATE sullo schema, SELECT e RLS di quel ruolo,
+-- senza presumere che possa leggere public.cities. Se il catalogo non basta,
+-- ci si ferma. Nessun privilegio viene concesso e nessun proprietario viene
+-- cambiato. BEGIN e COMMIT non dimostrano l'annullamento di un CREATE già eseguito.
+DO $int09_visibility_owner$
+DECLARE
+  v_fn oid;
+  v_owner oid;
+  v_owner_name name;
+  v_bypass boolean;
+  v_super boolean;
+  v_table_owner oid;
+  v_rls boolean;
+  v_force boolean;
+  v_allowed boolean;
+BEGIN
+  v_table_owner := NULL;
+  v_rls := NULL;
+  v_force := NULL;
+  SELECT rel.relowner, rel.relrowsecurity, rel.relforcerowsecurity
+  INTO v_table_owner, v_rls, v_force
+  FROM pg_class AS rel
+  JOIN pg_namespace AS namespace_info ON namespace_info.oid = rel.relnamespace
+  WHERE namespace_info.nspname = 'public'
+    AND rel.relname = 'cities';
+  IF v_table_owner IS NULL OR v_rls IS NULL OR v_force IS NULL THEN
+    RAISE EXCEPTION
+      'public.cities non ha proprietario o flag RLS leggibili. city_is_publicly_visible non viene creata né sostituita. Nessun privilegio viene concesso.'
+      USING ERRCODE = 'P0001';
+  END IF;
+
+  v_fn := to_regprocedure('public.city_is_publicly_visible(text)');
+  IF v_fn IS NOT NULL THEN
+    v_owner := NULL;
+    v_owner_name := NULL;
+    v_bypass := NULL;
+    v_super := NULL;
+    SELECT fn.proowner, owner_role.rolname, owner_role.rolbypassrls, owner_role.rolsuper
+    INTO v_owner, v_owner_name, v_bypass, v_super
+    FROM pg_proc AS fn
+    JOIN pg_roles AS owner_role ON owner_role.oid = fn.proowner
+    WHERE fn.oid = v_fn;
+    IF v_owner IS NULL
+       OR v_owner_name IS NULL
+       OR v_bypass IS NULL
+       OR v_super IS NULL THEN
+      RAISE EXCEPTION
+        'city_is_publicly_visible è nel catalogo ma il proprietario o i suoi attributi non sono leggibili. Il corpo non viene sostituito e nessun privilegio viene concesso.'
+        USING ERRCODE = 'P0001';
+    END IF;
+    v_allowed := pg_has_role(current_user, v_owner_name, 'USAGE');
+    IF v_allowed IS DISTINCT FROM true THEN
+      RAISE EXCEPTION
+        'Il ruolo della sessione non risulta autorizzato a sostituire city_is_publicly_visible, di proprietà di %. Il corpo non viene sostituito e nessun privilegio viene concesso.',
+        v_owner_name
+        USING ERRCODE = 'P0001';
+    END IF;
+  ELSE
+    v_owner := NULL;
+    v_owner_name := NULL;
+    v_bypass := NULL;
+    v_super := NULL;
+    SELECT creator.oid, creator.rolname, creator.rolbypassrls, creator.rolsuper
+    INTO v_owner, v_owner_name, v_bypass, v_super
+    FROM pg_roles AS creator
+    WHERE creator.rolname = current_user;
+    IF v_owner IS NULL
+       OR v_owner_name IS NULL
+       OR v_bypass IS NULL
+       OR v_super IS NULL THEN
+      RAISE EXCEPTION
+        'city_is_publicly_visible è assente e current_user non è leggibile in pg_roles. La funzione non viene creata. Non si presume che il proprietario futuro possa leggere public.cities.'
+        USING ERRCODE = 'P0001';
+    END IF;
+    v_allowed := has_schema_privilege(v_owner_name, 'public', 'CREATE');
+    IF v_allowed IS DISTINCT FROM true THEN
+      RAISE EXCEPTION
+        'Il ruolo che creerebbe city_is_publicly_visible (%) non ha CREATE sullo schema public. La funzione non viene creata e nessun privilegio viene concesso.',
+        v_owner_name
+        USING ERRCODE = 'P0001';
+    END IF;
+  END IF;
+
+  IF has_table_privilege(v_owner_name, 'public.cities'::regclass, 'SELECT') IS DISTINCT FROM true THEN
+    RAISE EXCEPTION
+      'Il proprietario effettivo o futuro di city_is_publicly_visible (%) non ha SELECT su public.cities. Nessun privilegio viene concesso e la funzione non viene creata o sostituita.',
+      v_owner_name
+      USING ERRCODE = 'P0001';
+  END IF;
+  IF v_rls AND NOT (
+    v_bypass
+    OR v_super
+    OR (v_owner = v_table_owner AND NOT v_force)
+  ) THEN
+    RAISE EXCEPTION
+      'Il proprietario effettivo o futuro di city_is_publicly_visible (%) è soggetto alla RLS di public.cities. La funzione non viene creata o sostituita e nessuna policy viene modificata.',
+      v_owner_name
+      USING ERRCODE = 'P0001';
+  END IF;
+END;
+$int09_visibility_owner$;
 
 CREATE OR REPLACE FUNCTION public.city_is_publicly_visible(p_city_id text)
 RETURNS boolean
@@ -27,22 +451,35 @@ $$;
 
 REVOKE ALL ON FUNCTION public.city_is_publicly_visible(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.city_is_publicly_visible(text) TO anon, authenticated, service_role;
--- Questi GRANT non dicono chi è il proprietario. CREATE OR REPLACE non lo
--- cambia se la funzione esisteva già. Il file non legge proowner.
 
 -- PUBLIC è l'OID 0. Vale anche se polroles è NULL o vuoto, e anche se 0
 -- compare insieme ad altri ruoli: in quel caso la policy non è «solo di ruolo».
+-- Il testo di pg_get_expr uguale a true segnala un predicato aperto. Un testo
+-- diverso non dimostra che il predicato sia restrittivo: parentesi, OR e
+-- ogni altra forma non letterale non si conservano.
 -- SELECT:
 --   nome documentato, solo PUBLIC, USING (true), senza WITH CHECK: si sostituisce;
 --   stesso nome in altra forma, anche con ruoli accanto a PUBLIC: ci si ferma;
---   PUBLIC insieme ad altri ruoli: ci si ferma, non si conserva come policy di ruolo
---   e non si ricostruisce;
+--   PUBLIC insieme ad altri ruoli: ci si ferma;
 --   solo PUBLIC, oppure USING true o assente, se non è il nome documentato: ci si ferma;
---   destinatari senza PUBLIC e predicato non vero: si conserva.
+--   SELECT il cui unico destinatario è service_role, letto da pg_roles: si lascia,
+--   predicato compreso. Non è la lettura pubblica documentata;
+--   ogni altra SELECT, anche di un solo ruolo e con testo diverso da true: ci si ferma.
 -- ALL solo PUBLIC con USING true o assente: INSERT, UPDATE e DELETE, stessi
 -- destinatari e stessi predicati. WITH CHECK assente resta il USING.
--- Un'ALL restrittiva non entra qui. Un'ALL senza PUBLIC e con predicato non
--- vero si lascia. PUBLIC misto, o ogni altra ALL, ferma la migration prima dei DROP.
+-- Un'ALL restrittiva non entra qui e ferma la migration prima dei DROP.
+-- Un'ALL il cui unico destinatario è service_role, letto da pg_roles, si lascia
+-- intera, qualunque siano USING e WITH CHECK.
+-- Un'ALL con destinatari solo authenticated, service_role o entrambi, letti da
+-- pg_roles, si lascia intera se USING è esattamente is_td_admin(auth.uid()) e
+-- WITH CHECK è assente oppure è la stessa espressione. La riga non viene riscritta.
+-- PUBLIC con USING true o assente viene divisa. Si lascia intera, senza
+-- riscriverla, solo se è PUBLIC e ha una di queste forme del catalogo:
+--   USING auth.role() = 'service_role'::text, anche fra parentesi, e WITH CHECK assente;
+--   USING e WITH CHECK entrambi is_td_admin(auth.uid());
+--   USING e WITH CHECK entrambi can_manage_shop(id).
+-- PUBLIC insieme ad altri ruoli, anon, ogni altro ruolo e ogni altra espressione
+-- fermano la migration.
 CREATE OR REPLACE FUNCTION public.int09_select_policy_disposition(
   p_table text,
   p_name text,
@@ -59,6 +496,8 @@ DECLARE
   v_expected text;
   v_has_public boolean;
   v_only_public boolean;
+  v_service_role oid;
+  v_only_service_role boolean;
 BEGIN
   v_expected := CASE p_table
     WHEN 'pois' THEN 'Public read access for pois'
@@ -101,6 +540,21 @@ BEGIN
       p_table,
       COALESCE(p_using, '(assente)');
   END IF;
+  SELECT oid
+  INTO v_service_role
+  FROM pg_roles
+  WHERE rolname = 'service_role';
+  v_only_service_role := v_service_role IS NOT NULL
+    AND p_roles IS NOT NULL
+    AND coalesce(cardinality(p_roles), 0) > 0
+    AND NOT EXISTS (
+      SELECT 1
+      FROM unnest(p_roles) AS role_oid
+      WHERE role_oid IS DISTINCT FROM v_service_role
+    );
+  IF v_only_service_role THEN
+    RETURN 'keep';
+  END IF;
   IF v_has_public OR p_using IS NULL OR lower(btrim(p_using)) = 'true' THEN
     RAISE EXCEPTION
       'Policy SELECT % su % è una lettura permissiva aperta e non è fra quelle da sostituire. Non viene eliminata. USING %.',
@@ -108,7 +562,11 @@ BEGIN
       p_table,
       COALESCE(p_using, '(assente)');
   END IF;
-  RETURN 'keep';
+  RAISE EXCEPTION
+    'Policy SELECT % su % ha un predicato non dimostrato. Un testo diverso da true non basta a conservarla. Non viene eliminata. USING %.',
+    COALESCE(p_name, '(senza nome)'),
+    p_table,
+    COALESCE(p_using, '(assente)');
 END;
 $$;
 
@@ -118,7 +576,8 @@ CREATE FUNCTION public.int09_assert_all_policy_select_replaced(
   p_table text,
   p_name text,
   p_roles oid[],
-  p_using text
+  p_using text,
+  p_check text
 )
 RETURNS text
 LANGUAGE plpgsql
@@ -128,6 +587,12 @@ AS $$
 DECLARE
   v_has_public boolean;
   v_only_public boolean;
+  v_service_role oid;
+  v_only_service_role boolean;
+  v_authenticated oid;
+  v_only_session_roles boolean;
+  v_using_text text;
+  v_check_text text;
 BEGIN
   v_has_public := p_roles IS NULL
     OR coalesce(cardinality(p_roles), 0) = 0
@@ -139,6 +604,18 @@ BEGIN
       FROM unnest(p_roles) AS role_oid
       WHERE role_oid IS DISTINCT FROM 0
     );
+  SELECT oid
+  INTO v_service_role
+  FROM pg_roles
+  WHERE rolname = 'service_role';
+  v_only_service_role := v_service_role IS NOT NULL
+    AND p_roles IS NOT NULL
+    AND coalesce(cardinality(p_roles), 0) > 0
+    AND NOT EXISTS (
+      SELECT 1
+      FROM unnest(p_roles) AS role_oid
+      WHERE role_oid IS DISTINCT FROM v_service_role
+    );
   IF v_only_public AND (p_using IS NULL OR lower(btrim(p_using)) = 'true') THEN
     RETURN 'split';
   END IF;
@@ -149,13 +626,50 @@ BEGIN
       p_table,
       COALESCE(p_using, '(assente)');
   END IF;
-  IF NOT v_has_public
-     AND p_using IS NOT NULL
-     AND lower(btrim(p_using)) <> 'true' THEN
+  IF v_only_service_role THEN
+    RETURN 'keep';
+  END IF;
+  SELECT oid
+  INTO v_authenticated
+  FROM pg_roles
+  WHERE rolname = 'authenticated';
+  v_only_session_roles := v_authenticated IS NOT NULL
+    AND p_roles IS NOT NULL
+    AND coalesce(cardinality(p_roles), 0) > 0
+    AND NOT v_has_public
+    AND NOT EXISTS (
+      SELECT 1
+      FROM unnest(p_roles) AS role_oid
+      WHERE role_oid IS DISTINCT FROM v_authenticated
+        AND role_oid IS DISTINCT FROM v_service_role
+    );
+  v_using_text := lower(btrim(p_using));
+  v_check_text := lower(btrim(p_check));
+  IF v_only_session_roles
+     AND v_using_text = 'is_td_admin(auth.uid())'
+     AND (p_check IS NULL OR v_check_text = v_using_text) THEN
+    RETURN 'keep';
+  END IF;
+  IF v_only_public
+     AND p_check IS NULL
+     AND v_using_text IN (
+       'auth.role() = ''service_role''::text',
+       '(auth.role() = ''service_role''::text)'
+     ) THEN
+    RETURN 'keep';
+  END IF;
+  IF v_only_public
+     AND v_using_text = 'is_td_admin(auth.uid())'
+     AND v_check_text = v_using_text THEN
+    RETURN 'keep';
+  END IF;
+  IF v_only_public
+     AND v_using_text = 'can_manage_shop(id)'
+     AND v_check_text = v_using_text THEN
     RETURN 'keep';
   END IF;
   RAISE EXCEPTION
-    'Policy ALL % su % non è ricostruibile: o è PUBLIC con USING diverso da true, o è una lettura aperta per destinatari non pubblici. Non viene modificata. USING %.',
+    'Policy ALL % su % non è ricostruibile: PUBLIC con USING diverso da true, oppure destinatari che non sono il solo service_role. Un predicato diverso da true non dimostra che sia restrittivo. Non viene modificata. USING %.',
     p_name,
     p_table,
     COALESCE(p_using, '(assente)');
@@ -217,7 +731,8 @@ BEGIN
           v_pol.table_name,
           v_pol.policy_name,
           v_pol.role_oids,
-          v_pol.using_expr
+          v_pol.using_expr,
+          v_pol.check_expr
         ) = 'keep' THEN
           CONTINUE;
         END IF;
@@ -259,6 +774,8 @@ BEGIN
           v_roles := ' TO ' || v_roles;
         END IF;
 
+        -- %s riceve l'espressione come argomento: format non rilegge i percento
+        -- che contiene. Un LIKE 'foo%' resta LIKE 'foo%'.
         v_using := COALESCE(v_pol.using_expr, 'true');
         v_check := COALESCE(v_pol.check_expr, v_using);
 
@@ -323,78 +840,9 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION public.int09_select_policy_disposition(text, text, oid[], text, text) FROM PUBLIC, anon, authenticated, service_role;
-REVOKE ALL ON FUNCTION public.int09_assert_all_policy_select_replaced(text, text, oid[], text) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.int09_assert_all_policy_select_replaced(text, text, oid[], text, text) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.int09_close_public_entity_reads(text[]) FROM PUBLIC, anon, authenticated, service_role;
 
--- Prima di ogni DROP di policy e prima di togliere la FK delle visite.
--- BEGIN/COMMIT non sono la garanzia: questi controlli non scrivono.
-DO $int09_before_policy_and_fk$
-DECLARE
-  v_def text;
-BEGIN
-  IF EXISTS (
-    SELECT 1
-    FROM pg_policy AS pol
-    JOIN pg_class AS rel ON rel.oid = pol.polrelid
-    JOIN pg_namespace AS namespace_info ON namespace_info.oid = rel.relnamespace
-    WHERE namespace_info.nspname = 'public'
-      AND rel.relname = ANY (ARRAY[
-        'pois', 'shops', 'city_events', 'city_services',
-        'city_guides', 'city_tour_operators', 'city_people'
-      ])
-      AND NOT pol.polpermissive
-      AND pol.polcmd IN ('r', '*')
-  ) THEN
-    RAISE EXCEPTION
-      'Una policy restrittiva di lettura sulle sette tabelle può negare la lettura pubblica. La migration non la modifica e si ferma prima dei DROP.'
-      USING ERRCODE = 'P0001';
-  END IF;
-
-  SELECT pg_get_constraintdef(fk.oid)
-  INTO v_def
-  FROM pg_constraint AS fk
-  JOIN pg_attribute AS source_att
-    ON source_att.attrelid = fk.conrelid
-   AND source_att.attnum = fk.conkey[1]
-  JOIN pg_class AS target ON target.oid = fk.confrelid
-  JOIN pg_namespace AS target_ns ON target_ns.oid = target.relnamespace
-  JOIN pg_attribute AS target_att
-    ON target_att.attrelid = fk.confrelid
-   AND target_att.attnum = fk.confkey[1]
-  WHERE fk.conname = 'user_visited_cities_city_id_fkey'
-    AND fk.conrelid = 'public.user_visited_cities'::regclass
-    AND fk.contype = 'f'
-    AND fk.convalidated
-    AND cardinality(fk.conkey) = 1
-    AND cardinality(fk.confkey) = 1
-    AND source_att.attname = 'city_id'
-    AND source_att.attnotnull
-    AND target_ns.nspname = 'public'
-    AND target.relname = 'cities'
-    AND target_att.attname = 'id'
-    AND fk.confdeltype = 'c';
-  IF v_def IS NULL OR position('ON DELETE CASCADE' IN v_def) = 0 THEN
-    RAISE EXCEPTION
-      'user_visited_cities_city_id_fkey non è la foreign key validata di city_id verso cities.id ON DELETE CASCADE. Il vincolo non viene rimosso. Definizione: %',
-      COALESCE(v_def, '(assente)')
-      USING ERRCODE = 'P0001';
-  END IF;
-  IF NOT EXISTS (
-    SELECT 1
-    FROM pg_constraint AS pk
-    JOIN pg_attribute AS pk_att
-      ON pk_att.attrelid = pk.conrelid
-     AND pk_att.attnum = ANY (pk.conkey)
-    WHERE pk.conrelid = 'public.user_visited_cities'::regclass
-      AND pk.contype = 'p'
-      AND pk_att.attname = 'city_id'
-  ) THEN
-    RAISE EXCEPTION
-      'city_id non fa parte della chiave primaria di user_visited_cities. Il vincolo non viene rimosso.'
-      USING ERRCODE = 'P0001';
-  END IF;
-END;
-$int09_before_policy_and_fk$;
 
 SELECT public.int09_close_public_entity_reads(ARRAY[
   'pois',
@@ -406,20 +854,28 @@ SELECT public.int09_close_public_entity_reads(ARRAY[
   'city_people'
 ]);
 
--- anon non ha EXECUTE su is_td_admin. La lettura anonima non chiama quella funzione.
--- L'amministratore autenticato resta coperto dalla seconda policy.
+-- Admins can manage pois è ALL per PUBLIC e chiama is_td_admin.
+-- anon non ha EXECUTE su quella funzione. La SELECT nuova per anon non
+-- rimuove la ALL. Il destinatario diventa authenticated. USING e WITH
+-- CHECK restano is_td_admin(auth.uid()). I tre keep non cambiano.
+ALTER POLICY "Admins can manage pois"
+  ON public.pois
+  TO authenticated
+  USING (public.is_td_admin(auth.uid()))
+  WITH CHECK (public.is_td_admin(auth.uid()));
+
+-- Lettura pubblica solo per anon e authenticated. Nessuna policy
+-- *_any_role_read_published_city. EXECUTE di city_is_publicly_visible
+-- non è concesso a PUBLIC.
+-- Le policy TO anon non chiamano is_td_admin. 20260620120000 revoca
+-- EXECUTE di is_td_admin ad anon e non a PUBLIC: quel REVOKE non toglie
+-- la concessione a PUBLIC nata con la funzione.
+-- L'amministratore autenticato resta sulla policy authenticated.
+-- int09_close_public_entity_reads elimina le SELECT documentate. Per una
+-- ALL solo PUBLIC con USING true o assente crea INSERT, UPDATE e DELETE.
+-- Non crea policy SELECT di lettura pubblica.
 CREATE POLICY pois_public_read_published_city ON public.pois
   FOR SELECT TO anon
-  USING (
-    public.city_is_publicly_visible(city_id)
-    AND status = 'published'
-  );
--- ALL TO PUBLIC dava la SELECT anche a un ruolo che non è anon né
--- authenticated. La lettura pubblica resta il predicato della città
--- pubblicata, per PUBLIC, non USING (true). L'amministratore resta sulla
--- policy authenticated.
-CREATE POLICY pois_any_role_read_published_city ON public.pois
-  FOR SELECT TO PUBLIC
   USING (
     public.city_is_publicly_visible(city_id)
     AND status = 'published'
@@ -436,17 +892,11 @@ CREATE POLICY pois_authenticated_read_published_city ON public.pois
 CREATE POLICY shops_public_read_published_city ON public.shops
   FOR SELECT TO anon
   USING (public.city_is_publicly_visible(city_id));
-CREATE POLICY shops_any_role_read_published_city ON public.shops
-  FOR SELECT TO PUBLIC
-  USING (public.city_is_publicly_visible(city_id));
 CREATE POLICY shops_authenticated_read_published_city ON public.shops
   FOR SELECT TO authenticated
   USING (public.city_is_publicly_visible(city_id) OR public.is_td_admin(auth.uid()));
 CREATE POLICY city_events_public_read_published_city ON public.city_events
   FOR SELECT TO anon
-  USING (public.city_is_publicly_visible(city_id));
-CREATE POLICY city_events_any_role_read_published_city ON public.city_events
-  FOR SELECT TO PUBLIC
   USING (public.city_is_publicly_visible(city_id));
 CREATE POLICY city_events_authenticated_read_published_city ON public.city_events
   FOR SELECT TO authenticated
@@ -454,17 +904,11 @@ CREATE POLICY city_events_authenticated_read_published_city ON public.city_event
 CREATE POLICY city_services_public_read_published_city ON public.city_services
   FOR SELECT TO anon
   USING (public.city_is_publicly_visible(city_id));
-CREATE POLICY city_services_any_role_read_published_city ON public.city_services
-  FOR SELECT TO PUBLIC
-  USING (public.city_is_publicly_visible(city_id));
 CREATE POLICY city_services_authenticated_read_published_city ON public.city_services
   FOR SELECT TO authenticated
   USING (public.city_is_publicly_visible(city_id) OR public.is_td_admin(auth.uid()));
 CREATE POLICY city_guides_public_read_published_city ON public.city_guides
   FOR SELECT TO anon
-  USING (public.city_is_publicly_visible(city_id));
-CREATE POLICY city_guides_any_role_read_published_city ON public.city_guides
-  FOR SELECT TO PUBLIC
   USING (public.city_is_publicly_visible(city_id));
 CREATE POLICY city_guides_authenticated_read_published_city ON public.city_guides
   FOR SELECT TO authenticated
@@ -472,20 +916,11 @@ CREATE POLICY city_guides_authenticated_read_published_city ON public.city_guide
 CREATE POLICY city_tour_operators_public_read_published_city ON public.city_tour_operators
   FOR SELECT TO anon
   USING (public.city_is_publicly_visible(city_id));
-CREATE POLICY city_tour_operators_any_role_read_published_city ON public.city_tour_operators
-  FOR SELECT TO PUBLIC
-  USING (public.city_is_publicly_visible(city_id));
 CREATE POLICY city_tour_operators_authenticated_read_published_city ON public.city_tour_operators
   FOR SELECT TO authenticated
   USING (public.city_is_publicly_visible(city_id) OR public.is_td_admin(auth.uid()));
 CREATE POLICY city_people_public_read_published_city ON public.city_people
   FOR SELECT TO anon
-  USING (
-    public.city_is_publicly_visible(city_id)
-    AND status = 'published'
-  );
-CREATE POLICY city_people_any_role_read_published_city ON public.city_people
-  FOR SELECT TO PUBLIC
   USING (
     public.city_is_publicly_visible(city_id)
     AND status = 'published'
@@ -503,6 +938,8 @@ CREATE POLICY city_people_authenticated_read_published_city ON public.city_peopl
 -- POI e persone: solo status published è pubblico (20260916120000).
 -- NULL, draft, suspended, canceled e needs_check restano fuori.
 -- Le altre cinque tabelle non hanno una colonna di stato editoriale.
+-- Il controllo seguente dipende da ENABLE ROW LEVEL SECURITY e non può
+-- precedere questa modifica.
 ALTER TABLE public.pois ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.shops ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.city_events ENABLE ROW LEVEL SECURITY;
@@ -553,10 +990,12 @@ $int09_rls_required$;
 -- è ON DELETE CASCADE (20260728120000): lasciarla cancellerebbe le visite.
 -- Sostituirla con NO ACTION bloccherebbe l'hard-delete finché esiste una
 -- visita e la farebbe entrare di fatto in v_soft_city. ON DELETE SET NULL
--- non è applicabile: city_id è NOT NULL e fa parte della chiave primaria.
+-- non è applicabile: city_id è NOT NULL. Il controllo precedente esige la
+-- chiave primaria esattamente (user_id, city_id), come in 20260728120000.
+-- ensureVisitedCitiesAuto usa onConflict su user_id,city_id.
 -- listVisitedCities legge user_id, city_id, first_seen_at, source, senza join.
 -- MySpaceExplorerRoot, se getCitiesMinimalByIds non ha il nome, mostra cityId.
--- Il controllo del vincolo è già stato eseguito prima dei DROP di policy.
+-- Il controllo del vincolo è già stato eseguito prima di ogni modifica.
 ALTER TABLE public.user_visited_cities DROP CONSTRAINT user_visited_cities_city_id_fkey;
 
 DROP FUNCTION IF EXISTS public.int09_parse_city_delete_options(jsonb);
@@ -717,6 +1156,7 @@ BEGIN
     FROM unnest(ARRAY[
       'public.int09_revoke_photo_submission_assignments_for_city(text)',
       'public.delete_city_patron_gallery_photo_with_assignment(uuid)',
+      'public.revoke_patron_gallery_image_assignment(uuid)',
       'public.revoke_patron_primary_image_assignment(text)',
       'public.append_entity_image_history_trusted(text,uuid,uuid,text,text,text,text,text,public.image_asset_status,public.image_asset_status,uuid,text,text,boolean,jsonb)',
       'public.handle_city_deleted_for_sponsors(text)',
@@ -730,20 +1170,24 @@ BEGIN
       USING ERRCODE = 'P0001';
   END IF;
 
-  -- Rifiuta pericoli classificabili: linguaggio diverso da sql o plpgsql
-  -- fuori da pg_catalog, EXECUTE, nomi di effetti che il rollback non annulla.
-  -- Non autorizza l'hard-delete. Una chiamata senza pg_depend resta invisibile.
+  -- Prima di ogni modifica. Vede solo linguaggio non sql/plpgsql fuori da
+  -- pg_catalog, EXECUTE e alcuni effetti esterni. Non certifica il percorso.
+  -- revoke_patron_gallery_image_assignment è nel seed: il corpo è letto anche
+  -- se pg_depend non registra la chiamata.
   IF EXISTS (
     WITH RECURSIVE reached(fn_oid) AS (
       SELECT fn.oid
       FROM unnest(ARRAY[
         'public.int09_revoke_photo_submission_assignments_for_city(text)',
         'public.delete_city_patron_gallery_photo_with_assignment(uuid)',
+        'public.revoke_patron_gallery_image_assignment(uuid)',
         'public.revoke_patron_primary_image_assignment(text)',
         'public.append_entity_image_history_trusted(text,uuid,uuid,text,text,text,text,text,public.image_asset_status,public.image_asset_status,uuid,text,text,boolean,jsonb)',
         'public.handle_city_deleted_for_sponsors(text)',
         'public.delete_city_person_with_image_cleanup(uuid)',
-        'public.delete_poi_with_image_cleanup(text)'
+        'public.delete_poi_with_image_cleanup(text)',
+        'public.assert_td_admin_all()',
+        'public.int09_parse_city_delete_options(jsonb)'
       ]) AS signature(sig)
       JOIN pg_proc AS fn ON fn.oid = to_regprocedure(signature.sig)
       UNION
@@ -770,7 +1214,9 @@ BEGIN
           'public.city_services'::regclass,
           'public.city_guides'::regclass,
           'public.city_tour_operators'::regclass,
-          'public.content_reports'::regclass
+          'public.content_reports'::regclass,
+          'public.entity_image_history'::regclass,
+          'public.media_assets'::regclass
         ])
       UNION
       SELECT dependency.refobjid
@@ -817,6 +1263,102 @@ BEGIN
   ) THEN
     RAISE EXCEPTION
       'Cancellazione interrotta prima di ogni modifica: una foreign key verso cities non è validata, ha un''azione sconosciuta, oppure CASCADE, SET NULL o SET DEFAULT non è a colonna singola.'
+      USING ERRCODE = 'P0001';
+  END IF;
+
+  -- Le prime modifiche chiamano le pulizie e i trigger di foto, sponsor, POI
+  -- e persone. L'elenco va verificato prima, non solo sull'hard-delete.
+  -- Non certifica le chiamate senza pg_depend. Se fallisce, il soft-delete
+  -- non parte in questa chiamata: userebbe le stesse funzioni. Quando
+  -- l'elenco è soddisfatto, il soft-delete resta il ramo con righe rimaste.
+  SELECT string_agg(
+    ns.nspname || '.' || fn.proname || '(' || pg_get_function_identity_arguments(fn.oid) || ')',
+    ', ' ORDER BY ns.nspname, fn.proname
+  )
+  INTO v_unlisted
+  FROM (
+    WITH RECURSIVE reached(fn_oid) AS (
+      SELECT fn.oid
+      FROM unnest(ARRAY[
+        'public.int09_revoke_photo_submission_assignments_for_city(text)',
+        'public.delete_city_patron_gallery_photo_with_assignment(uuid)',
+        'public.revoke_patron_gallery_image_assignment(uuid)',
+        'public.revoke_patron_primary_image_assignment(text)',
+        'public.append_entity_image_history_trusted(text,uuid,uuid,text,text,text,text,text,public.image_asset_status,public.image_asset_status,uuid,text,text,boolean,jsonb)',
+        'public.handle_city_deleted_for_sponsors(text)',
+        'public.delete_city_person_with_image_cleanup(uuid)',
+        'public.delete_poi_with_image_cleanup(text)',
+        'public.assert_td_admin_all()',
+        'public.int09_parse_city_delete_options(jsonb)'
+      ]) AS signature(sig)
+      JOIN pg_proc AS fn ON fn.oid = to_regprocedure(signature.sig)
+      UNION
+      SELECT trigger_info.tgfoid
+      FROM pg_trigger AS trigger_info
+      WHERE NOT trigger_info.tgisinternal
+        AND trigger_info.tgrelid = ANY (ARRAY[
+          'public.cities'::regclass,
+          'public.photo_submissions'::regclass,
+          'public.patron_photo_reports'::regclass,
+          'public.city_patron_gallery'::regclass,
+          'public.patron_photo_suggestions'::regclass,
+          'public.sponsors'::regclass,
+          'public.entity_image_assignments'::regclass,
+          'public.shops'::regclass,
+          'public.famous_person_photo_reports'::regclass,
+          'public.famous_person_photo_suggestions'::regclass,
+          'public.famous_person_suggestions'::regclass,
+          'public.city_people'::regclass,
+          'public.reviews'::regclass,
+          'public.suggestions'::regclass,
+          'public.pois'::regclass,
+          'public.city_events'::regclass,
+          'public.city_services'::regclass,
+          'public.city_guides'::regclass,
+          'public.city_tour_operators'::regclass,
+          'public.content_reports'::regclass,
+          'public.entity_image_history'::regclass,
+          'public.media_assets'::regclass
+        ])
+      UNION
+      SELECT dependency.refobjid
+      FROM reached
+      JOIN pg_depend AS dependency
+        ON dependency.classid = 'pg_proc'::regclass
+       AND dependency.objid = reached.fn_oid
+       AND dependency.refclassid = 'pg_proc'::regclass
+       AND dependency.deptype = 'n'
+       AND dependency.refobjid IS DISTINCT FROM reached.fn_oid
+    )
+    SELECT reached.fn_oid FROM reached
+  ) AS reached_fn
+  JOIN pg_proc AS fn ON fn.oid = reached_fn.fn_oid
+  JOIN pg_namespace AS ns ON ns.oid = fn.pronamespace
+  WHERE ns.nspname IS DISTINCT FROM 'pg_catalog'
+    AND fn.oid <> ALL (COALESCE((
+      SELECT array_agg(known.oid)
+      FROM unnest(ARRAY[
+        'public.int09_revoke_photo_submission_assignments_for_city(text)',
+        'public.delete_city_patron_gallery_photo_with_assignment(uuid)',
+        -- Chiamata da delete_city_admin. Il corpo chiama la firma successiva.
+        'public.revoke_patron_gallery_image_assignment(uuid)',
+        'public.revoke_patron_primary_image_assignment(text)',
+        'public.append_entity_image_history_trusted(text,uuid,uuid,text,text,text,text,text,public.image_asset_status,public.image_asset_status,uuid,text,text,boolean,jsonb)',
+        'public.handle_city_deleted_for_sponsors(text)',
+        'public.delete_city_person_with_image_cleanup(uuid)',
+        'public.delete_poi_with_image_cleanup(text)',
+        'public.assert_td_admin_all()',
+        'public.int09_parse_city_delete_options(jsonb)',
+        'public.is_service_role()',
+        'public.is_td_admin(uuid)',
+        'auth.uid()'
+      ]) AS signature(sig)
+      JOIN pg_proc AS known ON known.oid = to_regprocedure(signature.sig)
+    ), ARRAY[]::oid[]));
+  IF v_unlisted IS NOT NULL THEN
+    RAISE EXCEPTION
+      'Prerequisito non soddisfatto, prima di ogni modifica: il grafo statico raggiunge funzioni non recensite (%). pg_depend non dimostra l''assenza di chiamate dinamiche e questo controllo non certifica il percorso. Nessuna riga viene toccata. Il soft-delete non parte in questa chiamata perché userebbe le stesse funzioni.',
+      v_unlisted
       USING ERRCODE = 'P0001';
   END IF;
 
@@ -970,97 +1512,7 @@ BEGIN
     SET status = 'deleted_orphan', deleted_at = now(), updated_at = now()
     WHERE c.id = v_city_id;
   ELSE
-    -- L'hard-delete prosegue solo se ogni funzione fuori da pg_catalog
-    -- raggiunta dal grafo è una di quelle lette nel repository. Non dimostra
-    -- l'assenza di chiamate dinamiche. Un trigger o una funzione non in elenco
-    -- è un prerequisito non soddisfatto: la città non viene cancellata.
-    SELECT string_agg(
-      ns.nspname || '.' || fn.proname || '(' || pg_get_function_identity_arguments(fn.oid) || ')',
-      ', ' ORDER BY ns.nspname, fn.proname
-    )
-    INTO v_unlisted
-    FROM (
-      WITH RECURSIVE reached(fn_oid) AS (
-        SELECT fn.oid
-        FROM unnest(ARRAY[
-          'public.int09_revoke_photo_submission_assignments_for_city(text)',
-          'public.delete_city_patron_gallery_photo_with_assignment(uuid)',
-          'public.revoke_patron_primary_image_assignment(text)',
-          'public.append_entity_image_history_trusted(text,uuid,uuid,text,text,text,text,text,public.image_asset_status,public.image_asset_status,uuid,text,text,boolean,jsonb)',
-          'public.handle_city_deleted_for_sponsors(text)',
-          'public.delete_city_person_with_image_cleanup(uuid)',
-          'public.delete_poi_with_image_cleanup(text)',
-          'public.assert_td_admin_all()',
-          'public.int09_parse_city_delete_options(jsonb)'
-        ]) AS signature(sig)
-        JOIN pg_proc AS fn ON fn.oid = to_regprocedure(signature.sig)
-        UNION
-        SELECT trigger_info.tgfoid
-        FROM pg_trigger AS trigger_info
-        WHERE NOT trigger_info.tgisinternal
-          AND trigger_info.tgrelid = ANY (ARRAY[
-            'public.cities'::regclass,
-            'public.photo_submissions'::regclass,
-            'public.patron_photo_reports'::regclass,
-            'public.city_patron_gallery'::regclass,
-            'public.patron_photo_suggestions'::regclass,
-            'public.sponsors'::regclass,
-            'public.entity_image_assignments'::regclass,
-            'public.shops'::regclass,
-            'public.famous_person_photo_reports'::regclass,
-            'public.famous_person_photo_suggestions'::regclass,
-            'public.famous_person_suggestions'::regclass,
-            'public.city_people'::regclass,
-            'public.pois'::regclass,
-            'public.city_events'::regclass,
-            'public.city_services'::regclass,
-            'public.city_guides'::regclass,
-            'public.city_tour_operators'::regclass,
-            'public.content_reports'::regclass,
-            'public.reviews'::regclass,
-            'public.suggestions'::regclass
-          ])
-        UNION
-        SELECT dependency.refobjid
-        FROM reached
-        JOIN pg_depend AS dependency
-          ON dependency.classid = 'pg_proc'::regclass
-         AND dependency.objid = reached.fn_oid
-         AND dependency.refclassid = 'pg_proc'::regclass
-         AND dependency.deptype = 'n'
-         AND dependency.refobjid IS DISTINCT FROM reached.fn_oid
-      )
-      SELECT reached.fn_oid FROM reached
-    ) AS reached_fn
-    JOIN pg_proc AS fn ON fn.oid = reached_fn.fn_oid
-    JOIN pg_namespace AS ns ON ns.oid = fn.pronamespace
-    WHERE ns.nspname IS DISTINCT FROM 'pg_catalog'
-      AND fn.oid <> ALL (COALESCE((
-        SELECT array_agg(known.oid)
-        FROM unnest(ARRAY[
-          'public.int09_revoke_photo_submission_assignments_for_city(text)',
-          'public.delete_city_patron_gallery_photo_with_assignment(uuid)',
-          'public.revoke_patron_gallery_image_assignment(uuid)',
-          'public.revoke_patron_primary_image_assignment(text)',
-          'public.append_entity_image_history_trusted(text,uuid,uuid,text,text,text,text,text,public.image_asset_status,public.image_asset_status,uuid,text,text,boolean,jsonb)',
-          'public.handle_city_deleted_for_sponsors(text)',
-          'public.delete_city_person_with_image_cleanup(uuid)',
-          'public.delete_poi_with_image_cleanup(text)',
-          'public.assert_td_admin_all()',
-          'public.int09_parse_city_delete_options(jsonb)',
-          'public.is_service_role()',
-          'public.is_td_admin(uuid)',
-          'auth.uid()'
-        ]) AS signature(sig)
-        JOIN pg_proc AS known ON known.oid = to_regprocedure(signature.sig)
-      ), ARRAY[]::oid[]));
-    IF v_unlisted IS NOT NULL THEN
-      RAISE EXCEPTION
-        'Prerequisito non soddisfatto: hard-delete non eseguito. Il grafo statico raggiunge funzioni non recensite (%). pg_depend non dimostra l''assenza di chiamate dinamiche. Le nove scelte e il soft-delete restano disponibili.',
-        v_unlisted
-        USING ERRCODE = 'P0001';
-    END IF;
-
+    -- L'elenco delle funzioni è già stato controllato prima delle nove scelte.
     UPDATE public.content_reports cr
     SET city_id = NULL
     WHERE cr.city_id = v_city_id;
@@ -1136,92 +1588,30 @@ BEGIN
 END;
 $$;
 
--- delete_city_admin è SECURITY DEFINER e può già esistere con un altro
--- proprietario: CREATE OR REPLACE non lo cambia. Gli helper revocati a
--- PUBLIC non sono eseguibili da quel proprietario se non risultano nel suo ACL.
+-- int09_parse_city_delete_options è creata e revocata a PUBLIC in questo file.
+-- Il proprietario di delete_city_admin la chiama come SECURITY DEFINER: la
+-- concessione è solo quella, e solo a quel proprietario.
 DO $int09_caller_execute$
 DECLARE
   v_owner name;
-  v_sig text;
 BEGIN
   SELECT owner_role.rolname
   INTO v_owner
   FROM pg_proc AS fn
   JOIN pg_roles AS owner_role ON owner_role.oid = fn.proowner
   WHERE fn.oid = 'public.delete_city_admin(text,jsonb)'::regprocedure;
-  IF v_owner IS NULL THEN
-    RAISE EXCEPTION 'delete_city_admin non ha un proprietario leggibile.'
-      USING ERRCODE = 'P0001';
-  END IF;
-  FOREACH v_sig IN ARRAY ARRAY[
-    'public.int09_parse_city_delete_options(jsonb)',
-    'public.assert_td_admin_all()',
-    'public.int09_revoke_photo_submission_assignments_for_city(text)',
-    'public.delete_city_patron_gallery_photo_with_assignment(uuid)',
-    'public.revoke_patron_primary_image_assignment(text)',
-    'public.append_entity_image_history_trusted(text,uuid,uuid,text,text,text,text,text,public.image_asset_status,public.image_asset_status,uuid,text,text,boolean,jsonb)',
-    'public.handle_city_deleted_for_sponsors(text)',
-    'public.delete_city_person_with_image_cleanup(uuid)',
-    'public.delete_poi_with_image_cleanup(text)'
-  ]
-  LOOP
-    IF to_regprocedure(v_sig) IS NULL THEN
-      RAISE EXCEPTION
-        'delete_city_admin chiama % e la funzione non è nel catalogo.',
-        v_sig
-        USING ERRCODE = 'P0001';
-    END IF;
-    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %I', v_sig, v_owner);
-    IF NOT has_function_privilege(v_owner, to_regprocedure(v_sig), 'EXECUTE') THEN
-      RAISE EXCEPTION
-        'Il proprietario di delete_city_admin (%) non può eseguire %.',
-        v_owner, v_sig
-        USING ERRCODE = 'P0001';
-    END IF;
-  END LOOP;
-  SELECT owner_role.rolname
-  INTO v_owner
-  FROM pg_proc AS fn
-  JOIN pg_roles AS owner_role ON owner_role.oid = fn.proowner
-  WHERE fn.oid = 'public.assert_td_admin_all()'::regprocedure;
-  IF v_owner IS NULL THEN
-    RAISE EXCEPTION 'assert_td_admin_all non ha un proprietario leggibile.'
-      USING ERRCODE = 'P0001';
-  END IF;
-  -- Corpo nel repository: is_service_role() e auth.uid(). Non chiama is_td_admin.
-  EXECUTE format('GRANT EXECUTE ON FUNCTION public.is_service_role() TO %I', v_owner);
-  IF to_regprocedure('auth.uid()') IS NULL THEN
+  IF v_owner IS NULL OR to_regprocedure('public.int09_parse_city_delete_options(jsonb)') IS NULL THEN
     RAISE EXCEPTION
-      'assert_td_admin_all chiama auth.uid() e la funzione non è nel catalogo.'
+      'delete_city_admin o int09_parse_city_delete_options non è leggibile. Nessun altro privilegio viene concesso.'
       USING ERRCODE = 'P0001';
   END IF;
-  EXECUTE format('GRANT EXECUTE ON FUNCTION auth.uid() TO %I', v_owner);
-  IF NOT has_function_privilege(v_owner, 'public.is_service_role()', 'EXECUTE')
-     OR NOT has_function_privilege(v_owner, 'auth.uid()', 'EXECUTE') THEN
+  EXECUTE format(
+    'GRANT EXECUTE ON FUNCTION public.int09_parse_city_delete_options(jsonb) TO %I',
+    v_owner
+  );
+  IF NOT has_function_privilege(v_owner, 'public.int09_parse_city_delete_options(jsonb)', 'EXECUTE') THEN
     RAISE EXCEPTION
-      'Il proprietario di assert_td_admin_all (%) non può eseguire is_service_role() o auth.uid().',
-      v_owner
-      USING ERRCODE = 'P0001';
-  END IF;
-  -- relink è SECURITY DEFINER e chiama solo assert_td_admin_all. Il REVOKE da
-  -- PUBLIC non lascia EXECUTE al proprietario: authenticated e service_role non bastano.
-  IF to_regprocedure('public.relink_orphaned_city_content(text)') IS NULL THEN
-    RAISE EXCEPTION 'relink_orphaned_city_content non è nel catalogo.'
-      USING ERRCODE = 'P0001';
-  END IF;
-  SELECT owner_role.rolname
-  INTO v_owner
-  FROM pg_proc AS fn
-  JOIN pg_roles AS owner_role ON owner_role.oid = fn.proowner
-  WHERE fn.oid = 'public.relink_orphaned_city_content(text)'::regprocedure;
-  IF v_owner IS NULL THEN
-    RAISE EXCEPTION 'relink_orphaned_city_content non ha un proprietario leggibile.'
-      USING ERRCODE = 'P0001';
-  END IF;
-  EXECUTE format('GRANT EXECUTE ON FUNCTION public.assert_td_admin_all() TO %I', v_owner);
-  IF NOT has_function_privilege(v_owner, 'public.assert_td_admin_all()', 'EXECUTE') THEN
-    RAISE EXCEPTION
-      'Il proprietario di relink_orphaned_city_content (%) non può eseguire assert_td_admin_all().',
+      'Il proprietario di delete_city_admin (%) non può eseguire int09_parse_city_delete_options.',
       v_owner
       USING ERRCODE = 'P0001';
   END IF;
@@ -1229,6 +1619,6 @@ END;
 $int09_caller_execute$;
 
 COMMENT ON FUNCTION public.delete_city_admin(text, jsonb) IS
-  'Nove scelte indipendenti. Non cancella user_visited_cities né content_reports. Si ferma prima di ogni modifica se public.cities ha un trigger non interno su UPDATE, DELETE o TRUNCATE, se manca una funzione di pulizia, o se il grafo statico contiene un linguaggio non sql/plpgsql fuori da pg_catalog, EXECUTE, o un effetto non annullato dal rollback. Quel grafo non certifica le chiamate senza dipendenza. L''hard-delete prosegue solo se ogni funzione raggiunta fuori da pg_catalog è fra quelle recensite; altrimenti il prerequisito non è soddisfatto e la città non viene cancellata. Soft-delete se restano righe da conservare. Hard-path azzera content_reports.city_id e si ferma se una foreign key CASCADE, SET NULL o SET DEFAULT verso cities ha ancora righe. NO ACTION e RESTRICT restano al DELETE. I riferimenti sponsor si azzerano solo per le entità non conservate. admin_all.';
+  'Nove scelte indipendenti. Non cancella user_visited_cities né content_reports. Si ferma prima di ogni modifica se public.cities ha un trigger non interno su UPDATE, DELETE o TRUNCATE, se manca una funzione di pulizia, se il grafo statico contiene un linguaggio non sql/plpgsql fuori da pg_catalog, EXECUTE, o un effetto non annullato dal rollback, oppure se raggiunge una funzione non recensita. Quei controlli non certificano le chiamate senza dipendenza. In quel caso questa chiamata non modifica righe e non esegue il soft-delete. Se il prerequisito è soddisfatto, soft-delete quando restano righe. Hard-path azzera content_reports.city_id e si ferma se una foreign key CASCADE, SET NULL o SET DEFAULT verso cities ha ancora righe. NO ACTION e RESTRICT restano al DELETE. I riferimenti sponsor si azzerano solo per le entità non conservate. admin_all.';
 
 COMMIT;
