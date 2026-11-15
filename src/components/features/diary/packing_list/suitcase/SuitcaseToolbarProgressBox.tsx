@@ -11,6 +11,11 @@ interface SuitcaseToolbarProgressBoxProps {
   variant?: 'toolbar' | 'header' | 'panels';
   className?: string;
   /**
+   * Solo `variant="panels"`: sfondo del riquadro. Default allineato a OptionalCategoriesPanel
+   * (`bg-slate-950/40`); AVANZAMENTO VALIGIA passa un tono più chiaro sul contenitore scuro.
+   */
+  panelsBgClassName?: string;
+  /**
    * Solo mobile (<lg): dispone testata su una sola riga [%] [barra] [conteggio] per ridurre
    * l'altezza verticale del box. Su desktop (lg+) resta invariato il layout impilato originale.
    */
@@ -23,6 +28,7 @@ export const SuitcaseToolbarProgressBox: React.FC<SuitcaseToolbarProgressBoxProp
   progressPerc,
   variant = 'toolbar',
   className = '',
+  panelsBgClassName = 'bg-slate-950/40',
   mobileSingleRow = false,
 }) => {
   const accentColor = getAscentProgressColor(progressPerc);
@@ -31,8 +37,8 @@ export const SuitcaseToolbarProgressBox: React.FC<SuitcaseToolbarProgressBoxProp
 
   const panelsLayoutClass =
     isPanels && mobileSingleRow
-      ? 'bg-slate-950/40 border-white/10 px-3 py-1.5 min-h-0 justify-center lg:px-4 lg:py-4 lg:min-h-[5.5rem]'
-      : 'bg-slate-950/40 border-white/10 px-4 py-2 sm:py-4 min-h-[3.25rem] sm:min-h-[5.5rem] justify-center';
+      ? `${panelsBgClassName} border-white/10 px-3 py-1.5 min-h-0 justify-center lg:px-4 lg:py-4 lg:min-h-[5.5rem]`
+      : `${panelsBgClassName} border-white/10 px-4 py-2 sm:py-4 min-h-[3.25rem] sm:min-h-[5.5rem] justify-center`;
 
   const countText = (textClass: string) => (
     <div

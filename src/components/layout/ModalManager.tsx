@@ -1,6 +1,8 @@
-import React, { Suspense, useCallback, useEffect, useMemo } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { COLLABORATION_RETURN_TO } from '@/collaboration/guestGate';
+import { WORKSPACE_PANEL_SECTIONS } from '@/components/workspace/global/globalWorkspacePresentation';
+import { Z_TOAST } from '@/constants/zIndex';
 import { useGps } from '@/context/GpsContext';
 import { useItinerary } from '@/context/ItineraryContext';
 import { useModal } from '@/context/ModalContext';
@@ -9,10 +11,7 @@ import { useDiaryInteractionsContext } from '@/context/useDiaryInteractionsConte
 import { useNavigation } from '@/context/useNavigation';
 import { userNeedsUsername } from '@/domain/profile/username';
 import { resolveWorkspaceId } from '@/focus';
-import {
-  type CollaborationWorkspaceTarget,
-  openCollaborationWorkspaceFlow,
-} from '@/hooks/useOpenCollaborationWorkspace';
+import { openCollaborationWorkspaceFlow } from '@/hooks/useOpenCollaborationWorkspace';
 import { openMyWorldFlow } from '@/hooks/useOpenMyWorld';
 import { useCityData } from '../../hooks/useCityData';
 import type { ItineraryItem, PointOfInterest, User } from '../../types/index';
@@ -65,14 +64,20 @@ const ModalManagerClassic = () => {
   const { itinerary, setItinerary, removeItem } = useItinerary();
   const { userLocation, confirmGpsFromModal } = useGps();
 
-  // Ripristino cablaggio gamification: detector XP (`showLevelUp`) → modal `levelUp`.
-  // Deve stare prima di eventuali early-return: altrimenti con activeModal null
-  // il manager usciva senza aprire FeatureModals/LevelUpModal.
+  const [removalNotice, setRemovalNotice] = useState<string | null>(null);
+  const removalInFlightRef = useRef(false);
+
+  // Il level-up aspetta che non ci sia un altro modale. closeLevelUp azzera showLevelUp
+  // nello stesso gesto che chiude il modale, quindi la chiusura non lo riapre.
   useEffect(() => {
-    if (showLevelUp && activeModal !== 'levelUp') {
-      openModal('levelUp');
-    }
+    if (!showLevelUp || activeModal != null) return;
+    openModal('levelUp');
   }, [showLevelUp, activeModal, openModal]);
+
+  useEffect(() => {
+    if (activeModal == null || activeModal === 'removeSelection') return;
+    setRemovalNotice(null);
+  }, [activeModal]);
 
   const {
     activeCityId,
@@ -109,10 +114,12 @@ const ModalManagerClassic = () => {
           return;
         }
         if (resumeProps?.intent === 'workspace') {
+          const initialSection = WORKSPACE_PANEL_SECTIONS.find(
+            (section) => section === resumeProps.initialSection,
+          );
           openCollaborationWorkspaceFlow(u, openModal, {
             workspaceId: resumeProps.workspaceId,
-            initialSection:
-              resumeProps.initialSection as CollaborationWorkspaceTarget['initialSection'],
+            ...(initialSection !== undefined ? { initialSection } : {}),
           });
           return;
         }
@@ -138,6 +145,12 @@ const ModalManagerClassic = () => {
             kind: resumeProps.kind,
             resourceId: resumeProps.resourceId,
             resourceTitle: resumeProps.resourceTitle ?? '',
+            ...(typeof resumeProps.returnTo === 'string' && resumeProps.returnTo
+              ? {
+                  returnTo: resumeProps.returnTo,
+                  returnProps: resumeProps.returnProps,
+                }
+              : {}),
           });
         }
         return;
@@ -151,57 +164,143 @@ const ModalManagerClassic = () => {
     [modalProps.returnTo, modalProps.returnProps, closeModal, openModal, handleNavigateGlobal],
   );
 
-  const handleAuthSuccess = (u: User) => {
-    setUser(u);
-    if (userNeedsUsername(u.slug)) {
-      openModal('setUsername', {
-        returnTo: modalProps.returnTo,
-        returnProps: modalProps.returnProps,
-        mandatory: true,
-      });
+  const handleAuthSuccess = useCallback(
+    (u: User) => {
+      setUser(u);
+      if (userNeedsUsername(u.slug)) {
+        openModal('setUsername', {
+          returnTo: modalProps.returnTo,
+          returnProps: modalProps.returnProps,
+          mandatory: true,
+        });
+        return;
+      }
+      resumeAfterIdentitySetup(u);
+    },
+    [setUser, openModal, modalProps.returnTo, modalProps.returnProps, resumeAfterIdentitySetup],
+  );
+
+  const handleUsernameComplete = useCallback(
+    (u: User) => {
+      setUser(u);
+      resumeAfterIdentitySetup(u);
+    },
+    [setUser, resumeAfterIdentitySetup],
+  );
+
+  const handleCloseAuth = useCallback(() => {
+    if (modalProps.returnTo === COLLABORATION_RETURN_TO) {
+      const nested = modalProps.returnProps;
+      if (typeof nested?.returnTo === 'string' && nested.returnTo) {
+        openModal(nested.returnTo, nested.returnProps);
+      } else {
+        closeModal();
+      }
       return;
     }
-    resumeAfterIdentitySetup(u);
-  };
-
-  const handleUsernameComplete = (u: User) => {
-    setUser(u);
-    resumeAfterIdentitySetup(u);
-  };
-
-  const handleCloseAuth = () => {
     if (modalProps.returnTo) {
       openModal(modalProps.returnTo, modalProps.returnProps);
     } else {
       closeModal();
     }
-  };
+  }, [modalProps.returnTo, modalProps.returnProps, openModal, closeModal]);
 
-  const handleToggleItinerary = (poi: PointOfInterest) => {
-    const exists = itinerary.items.some((i) => i.poi.id === poi.id);
-    if (exists) {
-      const items = itinerary.items.filter((i) => i.poi.id === poi.id);
-      if (items.length === 1) removeItem(items[0].id);
-      else
-        openModal('removeSelection', {
-          items,
-          onRemoveSingle: async (id: string) => {
-            await removeItem(id);
-            closeModal();
-          },
-          onRemoveAll: async () => {
-            await handleRemoveAll(items);
-          },
-        });
-    } else {
-      openModal('add', { poi });
-    }
-  };
+  const handleRemoveAll = useCallback(
+    async (items: ItineraryItem[]) => {
+      if (removalInFlightRef.current) return;
+      removalInFlightRef.current = true;
+      const failedLabels: string[] = [];
+      try {
+        for (const item of items) {
+          try {
+            await removeItem(item.id);
+          } catch (error: unknown) {
+            console.error('[ModalManager] removeItem failed:', item.id, error);
+            failedLabels.push(
+              `${item.poi.name} (giorno ${item.dayIndex + 1}, ore ${item.timeSlotStr})`,
+            );
+          }
+        }
+        if (failedLabels.length > 0) {
+          setRemovalNotice(
+            `Non è stato possibile rimuovere: ${failedLabels.join('; ')}. Gli elementi non elencati, se presenti, sono stati rimossi.`,
+          );
+          return;
+        }
+        setRemovalNotice(null);
+        closeModal();
+      } finally {
+        removalInFlightRef.current = false;
+      }
+    },
+    [closeModal, removeItem],
+  );
 
-  const handleRemoveAll = async (items: ItineraryItem[]) => {
-    await Promise.all(items.map((i) => removeItem(i.id)));
-    closeModal();
-  };
+  const handleRemoveSingle = useCallback(
+    async (id: string) => {
+      if (removalInFlightRef.current) return;
+      removalInFlightRef.current = true;
+      try {
+        await removeItem(id);
+      } catch (error: unknown) {
+        console.error('[ModalManager] removeItem failed:', id, error);
+        setRemovalNotice('Non è stato possibile rimuovere l’elemento.');
+        return;
+      } finally {
+        removalInFlightRef.current = false;
+      }
+      setRemovalNotice(null);
+      closeModal();
+    },
+    [removeItem, closeModal],
+  );
+
+  const handleToggleItinerary = useCallback(
+    (poi: PointOfInterest) => {
+      const exists = itinerary.items.some((i) => i.poi.id === poi.id);
+      if (exists) {
+        const items = itinerary.items.filter((i) => i.poi.id === poi.id);
+        if (items.length === 1) {
+          const itemId = items[0].id;
+          if (removalInFlightRef.current) return;
+          removalInFlightRef.current = true;
+          void (async () => {
+            try {
+              await removeItem(itemId);
+              setRemovalNotice(null);
+            } catch (error: unknown) {
+              console.error('[ModalManager] removeItem failed:', itemId, error);
+              setRemovalNotice('Non è stato possibile rimuovere l’elemento dall’itinerario.');
+            } finally {
+              removalInFlightRef.current = false;
+            }
+          })();
+        } else {
+          openModal('removeSelection', {
+            items,
+            onRemoveSingle: handleRemoveSingle,
+            onRemoveAll: async () => {
+              await handleRemoveAll(items);
+            },
+          });
+        }
+      } else {
+        openModal('add', { poi });
+      }
+    },
+    [itinerary.items, removeItem, openModal, handleRemoveSingle, handleRemoveAll],
+  );
+
+  const handleSetItineraryDates = useCallback(
+    (s: string, e: string) => {
+      setItinerary((prev) => ({ ...prev, startDate: s, endDate: e }));
+    },
+    [setItinerary],
+  );
+
+  const handleClosePreview = useCallback(() => {
+    setActivePreview((prev) => ({ ...prev, isOpen: false }));
+  }, [setActivePreview]);
 
   const activeCitySummary = activeCityId ? cityManifest.find((c) => c.id === activeCityId) : null;
 
@@ -223,22 +322,16 @@ const ModalManagerClassic = () => {
       onToggleItinerary: handleToggleItinerary,
       onConfirmAdd: confirmAddToItinerary,
       onRemoveItem: removeItem,
-      onSetItineraryDates: (s, e) =>
-        setItinerary((prev) => ({ ...prev, startDate: s, endDate: e })),
+      onSetItineraryDates: handleSetItineraryDates,
       onResolveConflict: resolveConflict,
       onResolveDuplicate: resolveDuplicate,
-      onRemoveSingle: (id) => {
-        removeItem(id);
-        closeModal();
-      },
+      onRemoveSingle: handleRemoveSingle,
       onRemoveAll: handleRemoveAll,
       onUserUpdate: setUser,
       onNavigateGlobal: handleNavigateGlobal,
       onOpenShop: openShopFromPoi,
       activePreview,
-      onClosePreview: () => {
-        setActivePreview((prev) => ({ ...prev, isOpen: false }));
-      },
+      onClosePreview: handleClosePreview,
       onLogout: handleLogout,
       onAroundMeTrigger: handleAroundMeTrigger,
     }),
@@ -251,6 +344,24 @@ const ModalManagerClassic = () => {
       activeCityDetails,
       cityManifest,
       activePreview,
+      handleAuthSuccess,
+      confirmGpsFromModal,
+      closeLevelUp,
+      navigateToCity,
+      handleToggleItinerary,
+      confirmAddToItinerary,
+      removeItem,
+      handleSetItineraryDates,
+      resolveConflict,
+      resolveDuplicate,
+      handleRemoveSingle,
+      handleRemoveAll,
+      setUser,
+      handleNavigateGlobal,
+      openShopFromPoi,
+      handleClosePreview,
+      handleLogout,
+      handleAroundMeTrigger,
     ],
   );
 
@@ -266,45 +377,66 @@ const ModalManagerClassic = () => {
       !CORE_MODAL_KEYS.has(activeModal) &&
       !ADMIN_MODAL_KEYS.has(activeModal));
 
-  if (!needsCore && !needsAdmin && !needsFeature) return null;
+  const removalAlert = removalNotice
+    ? createPortal(
+        <div
+          role="alert"
+          className="fixed inset-x-0 top-0 flex items-center justify-center gap-3 bg-red-600 px-4 py-2 text-center text-xs font-bold text-white"
+          style={{ zIndex: Z_TOAST }}
+        >
+          <span>{removalNotice}</span>
+          <button type="button" className="underline" onClick={() => setRemovalNotice(null)}>
+            Chiudi
+          </button>
+        </div>,
+        document.body,
+      )
+    : null;
 
-  return createPortal(
-    <Suspense fallback={<ModalLoading />}>
-      {needsCore && (
-        <CoreModals
-          activeModal={activeModal}
-          modalProps={modalProps}
-          closeModal={closeModal}
-          onConfirmGps={confirmGpsFromModal}
-          onAuthSuccess={handleAuthSuccess}
-          onCloseAuth={handleCloseAuth}
-          user={user}
-          onUsernameComplete={handleUsernameComplete}
-        />
-      )}
+  if (!needsCore && !needsAdmin && !needsFeature) return removalAlert;
 
-      {needsAdmin && (
-        <AdminModals
-          activeModal={activeModal}
-          modalProps={modalProps}
-          closeModal={closeModal}
-          openModal={openModal}
-          user={user}
-          activeCityId={activeCityId}
-          activeCitySummary={activeCitySummary}
-        />
-      )}
+  return (
+    <>
+      {removalAlert}
+      {createPortal(
+        <Suspense fallback={<ModalLoading />}>
+          {needsCore && (
+            <CoreModals
+              activeModal={activeModal}
+              modalProps={modalProps}
+              closeModal={closeModal}
+              onConfirmGps={confirmGpsFromModal}
+              onAuthSuccess={handleAuthSuccess}
+              onCloseAuth={handleCloseAuth}
+              user={user}
+              onUsernameComplete={handleUsernameComplete}
+            />
+          )}
 
-      {needsFeature && (
-        <FeatureModals
-          {...sharedProps}
-          activeModal={activeModal}
-          modalProps={modalProps}
-          closeModal={closeModal}
-          openModal={openModal}
-        />
+          {needsAdmin && (
+            <AdminModals
+              activeModal={activeModal}
+              modalProps={modalProps}
+              closeModal={closeModal}
+              openModal={openModal}
+              user={user}
+              activeCityId={activeCityId}
+              activeCitySummary={activeCitySummary}
+            />
+          )}
+
+          {needsFeature && (
+            <FeatureModals
+              {...sharedProps}
+              activeModal={activeModal}
+              modalProps={modalProps}
+              closeModal={closeModal}
+              openModal={openModal}
+            />
+          )}
+        </Suspense>,
+        document.body,
       )}
-    </Suspense>,
-    document.body,
+    </>
   );
 };

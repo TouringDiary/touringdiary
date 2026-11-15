@@ -41,7 +41,10 @@ test('la lettura bootstrap oltre 1000 righe è completa e senza duplicati', asyn
   assert.equal(new Set(read.map((row) => Reflect.get(row, 'id'))).size, 1001);
 });
 
-test('una risposta nulla, un cursore vuoto o un cursore non crescente interrompono la lettura', async () => {
+const keyOf = (row: { key: string }): string | null =>
+  typeof row.key === 'string' && row.key.length > 0 ? row.key : null;
+
+test('una risposta nulla o un cursore vuoto interrompono la lettura', async () => {
   await assert.rejects(
     () =>
       readAllByCursor(
@@ -60,12 +63,80 @@ test('una risposta nulla, un cursore vuoto o un cursore non crescente interrompo
       ),
     /lettura incompleta/,
   );
+});
+
+test('auth_welcome prima di Card resta una lettura completa', async () => {
+  const ordered = ['auth_welcome', 'Card'];
+  const read = await readAllByCursor(
+    'Messaggi',
+    async (afterKey) => {
+      const start = afterKey === null ? 0 : ordered.indexOf(afterKey) + 1;
+      return { data: ordered.slice(start).map((key) => ({ key })), error: null };
+    },
+    keyOf,
+  );
+  assert.deepEqual(
+    read.map((row) => row.key),
+    ordered,
+  );
+});
+
+test('la paginazione attraversa un confine che JavaScript ordinerebbe al contrario', async () => {
+  const ordered = Array.from({ length: 1001 }, (_, index) => {
+    if (index === 999) return 'auth_welcome';
+    if (index === 1000) return 'Card';
+    return `m${String(index).padStart(4, '0')}`;
+  });
+  const read = await readAllByCursor(
+    'Messaggi',
+    async (afterKey) => {
+      const start = afterKey === null ? 0 : ordered.indexOf(afterKey) + 1;
+      return {
+        data: ordered.slice(start, start + 1000).map((key) => ({ key })),
+        error: null,
+      };
+    },
+    keyOf,
+  );
+  const keys = read.map((row) => row.key);
+  assert.equal(keys.length, 1001);
+  assert.deepEqual(keys, ordered);
+  assert.equal(keys[999], 'auth_welcome');
+  assert.equal(keys[1000], 'Card');
+  assert.equal(new Set(keys).size, 1001);
+});
+
+test('un dataset vuoto termina senza righe', async () => {
+  const read = await readAllByCursor(
+    'Messaggi',
+    async () => ({ data: [], error: null }),
+    () => null,
+  );
+  assert.deepEqual(read, []);
+});
+
+test('una chiave duplicata non restituisce un elenco parziale', async () => {
   await assert.rejects(
     () =>
       readAllByCursor(
-        'Sponsor',
-        async () => ({ data: [{ id: 'b' }, { id: 'a' }], error: null }),
-        (row) => (typeof row === 'object' && row !== null && 'id' in row ? String(row.id) : null),
+        'Messaggi',
+        async (afterKey) => {
+          if (afterKey !== null) return { data: [], error: null };
+          return { data: [{ key: 'auth_welcome' }, { key: 'auth_welcome' }], error: null };
+        },
+        keyOf,
+      ),
+    /lettura incompleta/,
+  );
+  await assert.rejects(
+    () =>
+      readAllByCursor(
+        'Messaggi',
+        async (afterKey) => ({
+          data: afterKey === null ? [{ key: 'Card' }] : [{ key: 'Card' }],
+          error: null,
+        }),
+        keyOf,
       ),
     /lettura incompleta/,
   );

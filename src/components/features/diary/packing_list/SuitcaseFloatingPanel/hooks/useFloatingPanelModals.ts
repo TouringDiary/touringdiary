@@ -13,8 +13,16 @@ export interface PendingWorkspaceCreate {
   icon: string;
 }
 
+export type EntityDuplicateTarget = {
+  id: string;
+  kind: 'suitcase' | 'template';
+  title: string;
+};
+
 export const useFloatingPanelModals = () => {
   const [suitcaseToDelete, setSuitcaseToDelete] = useState<string | null>(null);
+  const [entityToDuplicate, setEntityToDuplicate] = useState<EntityDuplicateTarget | null>(null);
+  const [isDuplicating, setIsDuplicating] = useState(false);
   const [suitcaseToUnlink, setSuitcaseToUnlink] = useState<string | null>(null);
   const [itemToDelete, setItemToDelete] = useState<SuitcaseItem | null>(null);
   const [categoryToDelete, setCategoryToDelete] = useState<CategoryDeleteModalTarget | null>(null);
@@ -39,6 +47,10 @@ export const useFloatingPanelModals = () => {
   return {
     suitcaseToDelete,
     setSuitcaseToDelete,
+    entityToDuplicate,
+    setEntityToDuplicate,
+    isDuplicating,
+    setIsDuplicating,
     suitcaseToUnlink,
     setSuitcaseToUnlink,
     itemToDelete,

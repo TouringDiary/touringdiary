@@ -77,7 +77,7 @@ Questo modulo gestisce l'esperienza utente (UX) dal primo accesso (Onboarding) a
 | `admin_all` | Super admin |
 | `guest` | Solo sessione frontend — non in DB |
 
-**SSOT implementazione:** `src/types/users.ts`, `src/services/userService.ts` (`ROLE_PERMISSIONS`), pannello **Utenti & Ruoli**.
+**SSOT implementazione:** `profiles.role` in `src/types/users.ts`. La matrice salvata sta in `role_permission_defaults` e `user_permission_overrides` (migrazione `20261017120000`, **applicata** sul remoto; verifica catalogo 2026-10-28). I quattro codici amministrativi operativi non hanno effetto su `user` e `business`. Il pannello è **Utenti & Permessi**. Prove con JWT anon/authenticated/admin sulle policy: non rieseguite dopo quella verifica.
 
 ---
 

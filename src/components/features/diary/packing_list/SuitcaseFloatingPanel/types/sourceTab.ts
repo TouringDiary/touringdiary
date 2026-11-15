@@ -3,9 +3,9 @@ export type SuitcaseSourceTab = 'start' | 'trip' | 'saved' | 'default';
 
 export const SUITCASE_DASHBOARD_TAB_ORDER: SuitcaseSourceTab[] = [
   'start',
-  'trip',
   'saved',
   'default',
+  'trip',
 ];
 
 export function getSuitcaseTabLabel(tab: SuitcaseSourceTab): string {

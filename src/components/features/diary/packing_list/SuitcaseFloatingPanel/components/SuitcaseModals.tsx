@@ -1,4 +1,4 @@
-import type React from 'react';
+import { type FC, useRef } from 'react';
 import { DeleteConfirmationModal } from '@/components/common/DeleteConfirmationModal';
 import type { SuitcaseRejection } from '@/types/suitcase';
 import type { LinkModalVariant } from '@/utils/suitcaseAssociation';
@@ -33,9 +33,10 @@ interface ModalsProps {
   isTemplateDraftSession?: boolean;
   pausedDraftKind?: 'suitcase' | 'user_template';
   onConfirmAssociateSaved?: () => void | Promise<void>;
+  showToast?: (message: string, description?: string, variant?: 'destructive') => void;
 }
 
-export const SuitcaseModals: React.FC<ModalsProps> = ({
+export const SuitcaseModals: FC<ModalsProps> = ({
   modalState,
   itineraryId,
   actions,
@@ -58,8 +59,10 @@ export const SuitcaseModals: React.FC<ModalsProps> = ({
   isTemplateDraftSession = false,
   pausedDraftKind,
   onConfirmAssociateSaved,
+  showToast,
 }) => {
   const storedDraftIsTemplate = isTemplateDraftSession || pausedDraftKind === 'user_template';
+  const duplicateInFlightRef = useRef(false);
 
   return (
     <>
@@ -75,7 +78,17 @@ export const SuitcaseModals: React.FC<ModalsProps> = ({
         variant="info"
         isDeleting={isAssociating}
         loadingLabel="Associazione..."
-        onConfirm={() => void onConfirmAssociateSaved?.()}
+        onConfirm={() => {
+          if (!onConfirmAssociateSaved) return;
+          void Promise.resolve(onConfirmAssociateSaved()).catch((error: unknown) => {
+            console.error('[SuitcaseModals] Associazione non riuscita:', error);
+            showToast?.(
+              'Associazione non riuscita',
+              'Non è stato possibile associare la valigia. Riprova.',
+              'destructive',
+            );
+          });
+        }}
         onClose={() => {
           if (isAssociating) return;
           modalState.setSuitcaseToAssociate(null);
@@ -122,6 +135,49 @@ export const SuitcaseModals: React.FC<ModalsProps> = ({
         isDeleting={modalState.isDeleting}
       />
 
+      <DeleteConfirmationModal
+        isOpen={modalState.entityToDuplicate !== null}
+        title={
+          modalState.entityToDuplicate?.kind === 'template'
+            ? 'Duplicare il template?'
+            : 'Duplicare la valigia?'
+        }
+        message={
+          modalState.entityToDuplicate?.kind === 'template'
+            ? `Vuoi creare una copia del template «${modalState.entityToDuplicate.title}»?\n\nLa copia sarà disponibile tra i tuoi template personali.`
+            : `Vuoi creare una copia della valigia «${modalState.entityToDuplicate?.title ?? ''}»?\n\nLa copia sarà disponibile tra le tue valigie salvate.`
+        }
+        confirmLabel="OK"
+        cancelLabel="Annulla"
+        variant="info"
+        loadingLabel="Duplicazione..."
+        isDeleting={modalState.isDuplicating}
+        onConfirm={() => {
+          const target = modalState.entityToDuplicate;
+          if (!target || modalState.isDuplicating || duplicateInFlightRef.current) return;
+          duplicateInFlightRef.current = true;
+          modalState.setIsDuplicating(true);
+          void (async () => {
+            let duplicated = false;
+            try {
+              duplicated = (await actions.handleDuplicateEntity(target.id)) === 'duplicated';
+            } catch (error) {
+              console.error('Error duplicating entity:', error);
+            } finally {
+              duplicateInFlightRef.current = false;
+              modalState.setIsDuplicating(false);
+            }
+            if (duplicated) {
+              modalState.setEntityToDuplicate(null);
+            }
+          })();
+        }}
+        onClose={() => {
+          if (modalState.isDuplicating || duplicateInFlightRef.current) return;
+          modalState.setEntityToDuplicate(null);
+        }}
+      />
+
       <ItemDeleteConfirmationModal
         isOpen={modalState.itemToDelete !== null}
         itemName={modalState.itemToDelete?.name || ''}
@@ -129,9 +185,17 @@ export const SuitcaseModals: React.FC<ModalsProps> = ({
         isAiSuggestion={modalState.itemToDelete?.is_ai_suggestion ?? undefined}
         onClose={() => modalState.setItemToDelete(null)}
         onConfirm={async () => {
-          if (modalState.itemToDelete) {
+          if (!modalState.itemToDelete) return;
+          try {
             await itemActions.handleDeleteItemConfirmed(modalState.itemToDelete);
             modalState.setItemToDelete(null);
+          } catch (error: unknown) {
+            console.error('[SuitcaseModals] Eliminazione oggetto:', error);
+            showToast?.(
+              'Eliminazione non riuscita',
+              'Non è stato possibile eliminare l’oggetto. Riprova.',
+              'destructive',
+            );
           }
         }}
       />
@@ -155,6 +219,9 @@ export const SuitcaseModals: React.FC<ModalsProps> = ({
           try {
             await itemActions.handleDeleteCategoryConfirmed(modalState.categoryToDelete);
             modalState.setCategoryToDelete(null);
+          } catch (error: unknown) {
+            console.error('[SuitcaseModals] Eliminazione categoria:', error);
+            // handleDeleteCategoryConfirmed mostra già lo stesso toast e poi rilancia.
           } finally {
             modalState.setIsDeleting(false);
           }
@@ -171,7 +238,17 @@ export const SuitcaseModals: React.FC<ModalsProps> = ({
         defaultDiaryName={defaultDiaryName}
         defaultSuitcaseName={defaultSuitcaseName}
         isSubmitting={isAssociating}
-        onConfirm={(values) => onLinkModalConfirm?.(values)}
+        onConfirm={(values) => {
+          if (!onLinkModalConfirm) return;
+          void Promise.resolve(onLinkModalConfirm(values)).catch((error: unknown) => {
+            console.error('[SuitcaseModals] Conferma collegamento:', error);
+            showToast?.(
+              'Associazione non riuscita',
+              'Non è stato possibile completare il collegamento. Riprova.',
+              'destructive',
+            );
+          });
+        }}
         onCancel={() => onLinkModalCancel?.()}
       />
 
@@ -198,8 +275,19 @@ export const SuitcaseModals: React.FC<ModalsProps> = ({
         onClose={handleSaveOnly}
         onCancel={handleCancelAssociation}
         onDiscard={() => {
-          actions.handleDiscardSuitcase();
-          modalState.setShowAssociationModal(false);
+          void (async () => {
+            try {
+              const discarded = await actions.handleDiscardSuitcase();
+              if (discarded) modalState.setShowAssociationModal(false);
+            } catch (error: unknown) {
+              console.error('[SuitcaseModals] Abbandono bozza:', error);
+              showToast?.(
+                'Bozza non abbandonata',
+                'Non è stato possibile abbandonare la bozza. Riprova.',
+                'destructive',
+              );
+            }
+          })();
         }}
         isGuest={isGuest}
         isDiaryAssociable={isDiaryAssociable}

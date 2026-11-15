@@ -9,7 +9,8 @@ import {
   UserCheck,
 } from 'lucide-react';
 
-import { useEffect, useState } from 'react';
+import type React from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CloseButton } from '@/components/ui/controls/CloseButton';
 import { Z_MODAL, Z_OVERLAY } from '@/constants/zIndex';
@@ -22,6 +23,14 @@ import { SponsorForm } from './sponsor/SponsorForm';
 import { SponsorPricingSelector } from './sponsor/SponsorPricingSelector';
 import { SponsorSuccess } from './sponsor/SponsorSuccess';
 
+type ClaimTab = 'gold' | 'silver' | 'shop' | 'report';
+
+const CLAIM_TABS: ClaimTab[] = ['gold', 'silver', 'shop', 'report'];
+
+const claimTabId = (tab: ClaimTab) => `poi-claim-tab-${tab}`;
+const claimPanelId = (tab: ClaimTab) =>
+  tab === 'report' ? 'poi-claim-panel-report' : 'poi-claim-panel-commercial';
+
 interface PoiClaimModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -31,7 +40,7 @@ interface PoiClaimModalProps {
 
 export const PoiClaimModal = ({ isOpen, onClose, poi, user }: PoiClaimModalProps) => {
   // 1. Local State per il Tab Attivo
-  const [activeTab, setActiveTab] = useState<'gold' | 'silver' | 'shop' | 'report'>('gold');
+  const [activeTab, setActiveTab] = useState<ClaimTab>('gold');
 
   // 2. States for Suggestion (Report Mode only)
   const [suggestionText, setSuggestionText] = useState('');
@@ -47,32 +56,160 @@ export const PoiClaimModal = ({ isOpen, onClose, poi, user }: PoiClaimModalProps
 
   useGlobalModalEscape(isOpen, onClose);
 
-  // 4. Hook Logica Sponsor (Riutilizziamo la logica potente già esistente)
-  // Inizializziamo con valori default, ma li aggiorneremo quando cambia il tab
-  const sponsorLogic = useSponsorFormLogic({
+  // 4. Hook Logica Sponsor — Gold iniziale via initialType (LOCAL_ACTIVITY + initialPlanType Gold).
+  const {
+    step,
+    activeType,
+    formData,
+    isGuest,
+    isSubmitting,
+    errorMsg,
+    termsAccepted,
+    privacyAccepted,
+    coverImage,
+    selectedPricing,
+    setFormData,
+    setTermsAccepted,
+    setPrivacyAccepted,
+    setCoverImage,
+    setErrorMsg,
+    setSelectedPricing,
+    handleTypeChange,
+    handleSubmit,
+    handleMagicRewrite,
+  } = useSponsorFormLogic({
     user,
     initialType: PLAN_TYPES.LOCAL_ACTIVITY,
   });
 
-  // 5. Sync Tab con Sponsor Logic
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = 'poi-claim-modal-title';
+
+  // Focus iniziale + trap Tab nel dialog (Escape già gestito da useGlobalModalEscape).
   useEffect(() => {
-    if (activeTab === 'gold' || activeTab === 'silver') {
-      sponsorLogic.handleTypeChange(PLAN_TYPES.LOCAL_ACTIVITY);
-    } else if (activeTab === 'shop') {
-      sponsorLogic.handleTypeChange(PLAN_TYPES.DIGITAL_SHOWCASE);
+    if (!isOpen) return;
+    const dialog = dialogRef.current;
+    const previouslyFocused = document.activeElement;
+    const focusFrame = requestAnimationFrame(() => {
+      dialog?.focus();
+    });
+    const isFocusTrapCandidate = (element: HTMLElement): boolean => {
+      if (element.tabIndex < 0) return false;
+      if (element.hasAttribute('disabled') || element.getAttribute('aria-disabled') === 'true') {
+        return false;
+      }
+      let node: HTMLElement | null = element;
+      while (node && node !== dialog) {
+        if (node.hasAttribute('hidden') || node.getAttribute('aria-hidden') === 'true') {
+          return false;
+        }
+        const style = window.getComputedStyle(node);
+        if (style.display === 'none' || style.visibility === 'hidden') {
+          return false;
+        }
+        node = node.parentElement;
+      }
+      return true;
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab' || !dialog) return;
+      const focusable = Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter(isFocusTrapCandidate);
+      if (focusable.length === 0) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const activeEl = document.activeElement;
+      const inside = activeEl instanceof Node && dialog.contains(activeEl);
+      if (!inside) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+        return;
+      }
+      if (event.shiftKey && (activeEl === first || activeEl === dialog)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (activeEl === last || activeEl === dialog)) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      cancelAnimationFrame(focusFrame);
+      document.removeEventListener('keydown', handleKeyDown);
+      if (previouslyFocused instanceof HTMLElement) previouslyFocused.focus();
+    };
+  }, [isOpen]);
+
+  /** Cambio tab: tipo sponsor solo quando il gruppo commerciale cambia davvero. */
+  const selectTab = (tab: ClaimTab) => {
+    setActiveTab(tab);
+    if (tab === 'gold' || tab === 'silver') {
+      if (activeType !== PLAN_TYPES.LOCAL_ACTIVITY) {
+        handleTypeChange(PLAN_TYPES.LOCAL_ACTIVITY);
+      }
+    } else if (tab === 'shop') {
+      if (activeType !== PLAN_TYPES.DIGITAL_SHOWCASE) {
+        handleTypeChange(PLAN_TYPES.DIGITAL_SHOWCASE);
+      }
+    }
+  };
+
+  const focusClaimTab = (tab: ClaimTab) => {
+    requestAnimationFrame(() => {
+      document.getElementById(claimTabId(tab))?.focus();
+    });
+  };
+
+  const handleTabListKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const currentIndex = CLAIM_TABS.indexOf(activeTab);
+    if (currentIndex < 0) return;
+
+    let nextIndex = currentIndex;
+    switch (event.key) {
+      case 'ArrowRight':
+        nextIndex = (currentIndex + 1) % CLAIM_TABS.length;
+        break;
+      case 'ArrowLeft':
+        nextIndex = (currentIndex - 1 + CLAIM_TABS.length) % CLAIM_TABS.length;
+        break;
+      case 'Home':
+        nextIndex = 0;
+        break;
+      case 'End':
+        nextIndex = CLAIM_TABS.length - 1;
+        break;
+      default:
+        return;
     }
 
-    // Pre-fill con dati POI se non già fatto
-    if (activeTab !== 'report') {
-      sponsorLogic.setFormData((prev) => ({
-        ...prev,
-        publicName: poi.name,
-        address: poi.address || '',
-        category: poi.category || '',
-        description: poi.description || '',
-      }));
-    }
-  }, [activeTab]);
+    event.preventDefault();
+    const nextTab = CLAIM_TABS[nextIndex];
+    selectTab(nextTab);
+    focusClaimTab(nextTab);
+  };
+
+  // Prefill per identità POI: prima init o POI diverso. Stesso POI → non sovrascrive edit utente.
+  const prefilledPoiIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (prefilledPoiIdRef.current === poi.id) return;
+    prefilledPoiIdRef.current = poi.id;
+    setFormData((prev) => ({
+      ...prev,
+      publicName: poi.name,
+      address: poi.address || '',
+      category: poi.category || '',
+      description: poi.description || '',
+    }));
+  }, [poi.id, poi.name, poi.address, poi.category, poi.description, setFormData]);
 
   // 7. Handler per "Segnala" (Report)
   const handleSuggestionSubmit = async () => {
@@ -97,7 +234,7 @@ export const PoiClaimModal = ({ isOpen, onClose, poi, user }: PoiClaimModalProps
         },
       });
       setReportSuccess(true);
-    } catch (e) {
+    } catch {
       setReportError('Errore invio segnalazione.');
     } finally {
       setIsReporting(false);
@@ -105,6 +242,10 @@ export const PoiClaimModal = ({ isOpen, onClose, poi, user }: PoiClaimModalProps
   };
 
   if (!isOpen) return null;
+
+  const commercialPanelId = claimPanelId('gold');
+  const reportPanelId = claimPanelId('report');
+  const activeTabDomId = claimTabId(activeTab);
 
   return createPortal(
     <div
@@ -120,7 +261,12 @@ export const PoiClaimModal = ({ isOpen, onClose, poi, user }: PoiClaimModalProps
         onClick={onClose}
       />
       <div
-        className="relative bg-slate-900 w-full max-w-4xl rounded-3xl border border-slate-700 shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 max-h-[90vh] pointer-events-auto"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        className="relative bg-slate-900 w-full max-w-4xl rounded-3xl border border-slate-700 shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 max-h-[90vh] pointer-events-auto outline-none"
         style={{ zIndex: Z_MODAL }}
       >
         {/* HEADER */}
@@ -130,7 +276,9 @@ export const PoiClaimModal = ({ isOpen, onClose, poi, user }: PoiClaimModalProps
               <Briefcase className="w-6 h-6 text-white" />
             </div>
             <div>
-              <h2 className="text-xl font-bold text-white font-display">Gestisci: {poi.name}</h2>
+              <h2 id={titleId} className="text-xl font-bold text-white font-display">
+                Gestisci: {poi.name}
+              </h2>
               <p className="text-xs text-slate-400">
                 Sei il proprietario o vuoi segnalare un errore?
               </p>
@@ -140,10 +288,20 @@ export const PoiClaimModal = ({ isOpen, onClose, poi, user }: PoiClaimModalProps
         </div>
 
         {/* TABS NAVIGATION */}
-        <div className="grid grid-cols-4 p-2 bg-slate-950 border-b border-slate-800 gap-2 shrink-0">
+        <div
+          role="tablist"
+          aria-label="Modalità di gestione POI"
+          onKeyDown={handleTabListKeyDown}
+          className="grid grid-cols-4 p-2 bg-slate-950 border-b border-slate-800 gap-2 shrink-0"
+        >
           <button
             type="button"
-            onClick={() => setActiveTab('gold')}
+            id={claimTabId('gold')}
+            role="tab"
+            aria-selected={activeTab === 'gold'}
+            aria-controls={commercialPanelId}
+            tabIndex={activeTab === 'gold' ? 0 : -1}
+            onClick={() => selectTab('gold')}
             className={`py-3 px-2 text-[10px] md:text-xs font-bold uppercase rounded-xl transition-all flex flex-col items-center gap-1.5 ${activeTab === 'gold' ? 'bg-amber-900/20 text-amber-500 shadow-lg border border-amber-500/50' : 'text-slate-500 hover:text-slate-300 hover:bg-slate-900'}`}
           >
             <UserCheck className="w-5 h-5" />
@@ -154,7 +312,12 @@ export const PoiClaimModal = ({ isOpen, onClose, poi, user }: PoiClaimModalProps
 
           <button
             type="button"
-            onClick={() => setActiveTab('silver')}
+            id={claimTabId('silver')}
+            role="tab"
+            aria-selected={activeTab === 'silver'}
+            aria-controls={commercialPanelId}
+            tabIndex={activeTab === 'silver' ? 0 : -1}
+            onClick={() => selectTab('silver')}
             className={`py-3 px-2 text-[10px] md:text-xs font-bold uppercase rounded-xl transition-all flex flex-col items-center gap-1.5 ${activeTab === 'silver' ? 'bg-slate-800 text-white shadow-lg border border-slate-600' : 'text-slate-500 hover:text-slate-300 hover:bg-slate-900'}`}
           >
             <Store className="w-5 h-5" />
@@ -165,7 +328,12 @@ export const PoiClaimModal = ({ isOpen, onClose, poi, user }: PoiClaimModalProps
 
           <button
             type="button"
-            onClick={() => setActiveTab('shop')}
+            id={claimTabId('shop')}
+            role="tab"
+            aria-selected={activeTab === 'shop'}
+            aria-controls={commercialPanelId}
+            tabIndex={activeTab === 'shop' ? 0 : -1}
+            onClick={() => selectTab('shop')}
             className={`py-3 px-2 text-[10px] md:text-xs font-bold uppercase rounded-xl transition-all flex flex-col items-center gap-1.5 ${activeTab === 'shop' ? 'bg-indigo-900/20 text-indigo-400 shadow-lg border border-indigo-500/50' : 'text-slate-500 hover:text-slate-300 hover:bg-slate-900'}`}
           >
             <ShoppingCart className="w-5 h-5" />
@@ -176,7 +344,12 @@ export const PoiClaimModal = ({ isOpen, onClose, poi, user }: PoiClaimModalProps
 
           <button
             type="button"
-            onClick={() => setActiveTab('report')}
+            id={claimTabId('report')}
+            role="tab"
+            aria-selected={activeTab === 'report'}
+            aria-controls={reportPanelId}
+            tabIndex={activeTab === 'report' ? 0 : -1}
+            onClick={() => selectTab('report')}
             className={`py-3 px-2 text-[10px] md:text-xs font-bold uppercase rounded-xl transition-all flex flex-col items-center gap-1.5 ${activeTab === 'report' ? 'bg-red-900/20 text-red-400 shadow-lg border border-red-500/50' : 'text-slate-500 hover:text-slate-300 hover:bg-slate-900'}`}
           >
             <Flag className="w-5 h-5" />
@@ -186,12 +359,18 @@ export const PoiClaimModal = ({ isOpen, onClose, poi, user }: PoiClaimModalProps
           </button>
         </div>
 
-        {/* CONTENT AREA */}
+        {/* CONTENT AREA — entrambi i pannelli restano nel DOM; hidden nasconde quello inattivo. */}
         <div className="flex-1 overflow-y-auto custom-scrollbar bg-[#020617]">
           <div className="p-6 md:p-10 max-w-3xl mx-auto">
             {/* CASO 1: SEGNALAZIONE */}
-            {activeTab === 'report' &&
-              (reportSuccess ? (
+            <div
+              id={reportPanelId}
+              role="tabpanel"
+              aria-labelledby={claimTabId('report')}
+              hidden={activeTab !== 'report'}
+              className="outline-none"
+            >
+              {reportSuccess ? (
                 <div className="text-center py-12 space-y-6">
                   <div className="w-20 h-20 bg-emerald-500/20 rounded-full flex items-center justify-center border-2 border-emerald-500 shadow-lg mx-auto">
                     <CheckCircle className="w-10 h-10 text-emerald-500" />
@@ -220,23 +399,33 @@ export const PoiClaimModal = ({ isOpen, onClose, poi, user }: PoiClaimModalProps
                   </div>
 
                   <div className="space-y-4">
-                    <label className="text-xs font-bold text-slate-500 uppercase">
-                      Cosa c'è di sbagliato?
-                    </label>
-                    <div className="grid grid-cols-2 gap-3">
-                      {Object.keys(suggestionErrorTypes).map((k) => (
-                        <button
-                          type="button"
-                          key={k}
-                          onClick={() =>
-                            setSuggestionErrorTypes((p) => ({ ...p, [k]: !p[k as keyof typeof p] }))
-                          }
-                          className={`p-3 rounded-lg border text-xs font-bold uppercase transition-all ${suggestionErrorTypes[k as keyof typeof suggestionErrorTypes] ? 'bg-red-600 border-red-500 text-white' : 'bg-slate-900 border-slate-800 text-slate-500'}`}
-                        >
-                          {k}
-                        </button>
-                      ))}
-                    </div>
+                    <fieldset className="m-0 border-0 p-0 min-w-0 space-y-3">
+                      <legend className="px-0 text-xs font-bold text-slate-500 uppercase">
+                        Cosa c'è di sbagliato?
+                      </legend>
+                      <div className="grid grid-cols-2 gap-3">
+                        {Object.keys(suggestionErrorTypes).map((k) => {
+                          const pressed =
+                            suggestionErrorTypes[k as keyof typeof suggestionErrorTypes];
+                          return (
+                            <button
+                              type="button"
+                              key={k}
+                              aria-pressed={pressed}
+                              onClick={() =>
+                                setSuggestionErrorTypes((p) => ({
+                                  ...p,
+                                  [k]: !p[k as keyof typeof p],
+                                }))
+                              }
+                              className={`p-3 rounded-lg border text-xs font-bold uppercase transition-all ${pressed ? 'bg-red-600 border-red-500 text-white' : 'bg-slate-900 border-slate-800 text-slate-500'}`}
+                            >
+                              {k}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </fieldset>
 
                     <label
                       htmlFor="fld-modals-poiclaimmodal-tsx-l235"
@@ -272,15 +461,22 @@ export const PoiClaimModal = ({ isOpen, onClose, poi, user }: PoiClaimModalProps
                     </button>
                   </div>
                 </div>
-              ))}
+              )}
+            </div>
 
-            {/* CASO 2: RIVENDICAZIONE BUSINESS (GOLD/SILVER/SHOP) */}
-            {activeTab !== 'report' &&
-              (sponsorLogic.step === 'success' ? (
+            {/* CASO 2: RIVENDICAZIONE BUSINESS (GOLD/SILVER/SHOP) — pannello condiviso */}
+            <div
+              id={commercialPanelId}
+              role="tabpanel"
+              aria-labelledby={activeTab === 'report' ? claimTabId('gold') : activeTabDomId}
+              hidden={activeTab === 'report'}
+              className="outline-none"
+            >
+              {step === 'success' ? (
                 <SponsorSuccess
-                  contactName={sponsorLogic.formData.contactName}
-                  isGuest={sponsorLogic.isGuest}
-                  adminEmail={sponsorLogic.formData.adminEmail}
+                  contactName={formData.contactName}
+                  isGuest={isGuest}
+                  adminEmail={formData.adminEmail}
                   onClose={onClose}
                 />
               ) : (
@@ -288,7 +484,7 @@ export const PoiClaimModal = ({ isOpen, onClose, poi, user }: PoiClaimModalProps
                   <div className="mb-8">
                     <SponsorPricingSelector
                       activeGroup={
-                        sponsorLogic.activeType === PLAN_TYPES.DIGITAL_SHOWCASE
+                        activeType === PLAN_TYPES.DIGITAL_SHOWCASE
                           ? PLAN_TYPES.DIGITAL_SHOWCASE
                           : PLAN_TYPES.LOCAL_ACTIVITY
                       }
@@ -299,29 +495,31 @@ export const PoiClaimModal = ({ isOpen, onClose, poi, user }: PoiClaimModalProps
                             ? PLAN_TYPES.LOCAL_ACTIVITY
                             : undefined
                       }
-                      onSelectionChange={sponsorLogic.setSelectedPlan}
+                      onSelectionChange={setSelectedPricing}
                     />
                   </div>
 
                   <SponsorForm
-                    formData={sponsorLogic.formData}
-                    setFormData={sponsorLogic.setFormData}
-                    activeType={sponsorLogic.activeType}
-                    isGuest={sponsorLogic.isGuest}
-                    isSubmitting={sponsorLogic.isSubmitting}
-                    errorMsg={sponsorLogic.errorMsg}
-                    setErrorMsg={sponsorLogic.setErrorMsg}
-                    onSubmit={sponsorLogic.handleSubmit}
-                    setCoverImage={(file) => sponsorLogic.setCoverImage(file)}
-                    coverImage={sponsorLogic.coverImage}
-                    termsAccepted={sponsorLogic.termsAccepted}
-                    setTermsAccepted={sponsorLogic.setTermsAccepted}
-                    privacyAccepted={sponsorLogic.privacyAccepted}
-                    setPrivacyAccepted={sponsorLogic.setPrivacyAccepted}
-                    handleMagicRewrite={sponsorLogic.handleMagicRewrite}
+                    formData={formData}
+                    setFormData={setFormData}
+                    activeType={activeType}
+                    isGuest={isGuest}
+                    isSubmitting={isSubmitting}
+                    errorMsg={errorMsg}
+                    setErrorMsg={setErrorMsg}
+                    onSubmit={handleSubmit}
+                    setCoverImage={(file) => setCoverImage(file)}
+                    coverImage={coverImage}
+                    termsAccepted={termsAccepted}
+                    setTermsAccepted={setTermsAccepted}
+                    privacyAccepted={privacyAccepted}
+                    pricingSummary={selectedPricing}
+                    setPrivacyAccepted={setPrivacyAccepted}
+                    handleMagicRewrite={handleMagicRewrite}
                   />
                 </>
-              ))}
+              )}
+            </div>
           </div>
         </div>
       </div>

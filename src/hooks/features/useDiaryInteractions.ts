@@ -1,3 +1,4 @@
+import { useCallback } from 'react';
 import { LAYOUT } from '@/constants/layout';
 import {
   pushDiaryAddAction,
@@ -27,96 +28,74 @@ export const useDiaryInteractions = (
   const { pushAction: pushDiaryUndo } = useDiaryUndoBridge();
   const authorId = user?.role !== 'guest' ? user?.id : undefined;
 
-  const stampNewItem = (item: ItineraryItem): ItineraryItem =>
-    stampItineraryItemAuthor(item, authorId);
-
-  const commitNewItem = (item: ItineraryItem) => {
-    const stamped = stampNewItem(item);
-    pushDiaryAddAction(pushDiaryUndo, stamped);
-    addItem(stamped);
-  };
-
-  /** Add nuovo: solo cityId del POI o città attiva di navigazione. */
-  const resolveDiaryItemCityId = (poi: PointOfInterest): string | null => {
-    if (poi.cityId) return poi.cityId;
-    if (activeCityId) return activeCityId;
-    return null;
-  };
-
-  /**
-   * Duplicate/replace: non far sovrascrivere il contesto dell'item esistente da activeCityId.
-   * Priorità: poi.cityId → existingItem.cityId → activeCityId.
-   */
-  const resolveDuplicateItemCityId = (
-    poi: PointOfInterest,
-    existingItem: ItineraryItem,
-  ): string | null => {
-    if (poi.cityId) return poi.cityId;
-    if (existingItem.cityId) return existingItem.cityId;
-    if (activeCityId) return activeCityId;
-    return null;
-  };
+  const commitNewItem = useCallback(
+    (item: ItineraryItem) => {
+      const stamped = stampItineraryItemAuthor(item, authorId);
+      pushDiaryAddAction(pushDiaryUndo, stamped);
+      addItem(stamped);
+    },
+    [authorId, pushDiaryUndo, addItem],
+  );
 
   // 1. ADD ITEM LOGIC (Button Click)
   /** @returns true se l'item è stato aggiunto; false se apre duplicate/conflict o non fa nulla. */
-  const confirmAddToItinerary = (
-    pendingPoi: PointOfInterest,
-    dayIndex: number,
-    timeSlotStr: string,
-  ): boolean => {
-    // Check Duplicate
-    const existingItem = itinerary.items.find((i) => i.poi.id === pendingPoi.id);
-    if (existingItem) {
-      openModal('duplicate', {
-        duplicate: { poi: pendingPoi, dayIndex, timeSlotStr, existingItem },
-      });
-      return false;
-    }
+  const confirmAddToItinerary = useCallback(
+    (pendingPoi: PointOfInterest, dayIndex: number, timeSlotStr: string): boolean => {
+      // Check Duplicate
+      const existingItem = itinerary.items.find((i) => i.poi.id === pendingPoi.id);
+      if (existingItem) {
+        openModal('duplicate', {
+          duplicate: { poi: pendingPoi, dayIndex, timeSlotStr, existingItem },
+        });
+        return false;
+      }
 
-    const targetCityId = resolveDiaryItemCityId(pendingPoi);
-    if (!targetCityId) {
-      console.error(
-        '[useDiaryInteractions] Impossibile aggiungere al diario: cityId assente su POI e nessuna città attiva',
-      );
-      return false;
-    }
+      const targetCityId = pendingPoi.cityId || activeCityId;
+      if (!targetCityId) {
+        console.error(
+          '[useDiaryInteractions] Impossibile aggiungere al diario: cityId assente su POI e nessuna città attiva',
+        );
+        return false;
+      }
 
-    const isResource = isDiaryResourcePoi(pendingPoi);
+      const isResource = isDiaryResourcePoi(pendingPoi);
 
-    const newItem: ItineraryItem = {
-      id: randomUUID(),
-      poi: pendingPoi,
-      cityId: targetCityId,
-      dayIndex,
-      timeSlotStr,
-      completed: false,
-      isResource: isResource, // Auto-flag
-    };
+      const newItem: ItineraryItem = {
+        id: randomUUID(),
+        poi: pendingPoi,
+        cityId: targetCityId,
+        dayIndex,
+        timeSlotStr,
+        completed: false,
+        isResource: isResource, // Auto-flag
+      };
 
-    // Check Conflict (Solo se NON è una risorsa, le risorse non hanno conflitti orari)
-    const conflict = !isResource
-      ? itinerary.items.find(
-          (i) => !i.isResource && i.dayIndex === dayIndex && i.timeSlotStr === timeSlotStr,
-        )
-      : undefined;
+      // Check Conflict (Solo se NON è una risorsa, le risorse non hanno conflitti orari)
+      const conflict = !isResource
+        ? itinerary.items.find(
+            (i) => !i.isResource && i.dayIndex === dayIndex && i.timeSlotStr === timeSlotStr,
+          )
+        : undefined;
 
-    if (conflict) {
-      openModal('conflict', {
-        conflict: {
-          item: newItem,
-          targetDayIndex: dayIndex,
-          targetTime: timeSlotStr,
-          conflictingItem: conflict,
-        },
-      });
-      return false;
-    }
+      if (conflict) {
+        openModal('conflict', {
+          conflict: {
+            item: newItem,
+            targetDayIndex: dayIndex,
+            targetTime: timeSlotStr,
+            conflictingItem: conflict,
+          },
+        });
+        return false;
+      }
 
-    commitNewItem(newItem);
-    closeModal();
-    if (window.innerWidth < LAYOUT.BREAKPOINTS.MD) setMobileDiaryFullScreen(true);
-    return true;
-  };
+      commitNewItem(newItem);
+      closeModal();
+      if (window.innerWidth < LAYOUT.BREAKPOINTS.MD) setMobileDiaryFullScreen(true);
+      return true;
+    },
+    [itinerary.items, openModal, closeModal, activeCityId, commitNewItem, setMobileDiaryFullScreen],
+  );
 
   // 2. MOVE / EDIT REQUEST (Internal Logic)
   const handleItemMoveOrEditRequest = (
@@ -221,98 +200,105 @@ export const useDiaryInteractions = (
   };
 
   // 4. RESOLVE CONFLICT (From Modal)
-  const resolveConflict = (
-    item: ItineraryItem,
-    dayIdx: number,
-    conflictingItem: ItineraryItem,
-    action: 'changeTime' | 'swap',
-    newTime?: string,
-    swapTimes?: { itemTime: string; conflictTime: string },
-  ) => {
-    if (action === 'swap') {
-      const itemExists = itinerary.items.some((i) => i.id === item.id);
-      if (itemExists) {
-        // Orari di destinazione scelti dall'utente; fallback allo scambio "secco" (comportamento storico).
-        const itemTime = swapTimes?.itemTime ?? conflictingItem.timeSlotStr;
-        const conflictTime = swapTimes?.conflictTime ?? item.timeSlotStr;
-        setItinerary((prev) => ({
-          ...prev,
-          items: prev.items.map((i) =>
-            i.id === item.id
-              ? { ...i, dayIndex: dayIdx, timeSlotStr: itemTime }
-              : i.id === conflictingItem.id
-                ? { ...i, dayIndex: item.dayIndex, timeSlotStr: conflictTime }
-                : i,
-          ),
-        }));
-      } else {
-        alert("Impossibile scambiare con un elemento non ancora in lista. Usa 'Cambia Orario'.");
-      }
-    } else if (action === 'changeTime' && newTime) {
-      const itemExists = itinerary.items.some((i) => i.id === item.id);
+  const resolveConflict = useCallback(
+    (
+      item: ItineraryItem,
+      dayIdx: number,
+      conflictingItem: ItineraryItem,
+      action: 'changeTime' | 'swap',
+      newTime?: string,
+      swapTimes?: { itemTime: string; conflictTime: string },
+    ) => {
+      if (action === 'swap') {
+        const itemExists = itinerary.items.some((i) => i.id === item.id);
+        if (itemExists) {
+          // Orari di destinazione scelti dall'utente; fallback allo scambio "secco" (comportamento storico).
+          const itemTime = swapTimes?.itemTime ?? conflictingItem.timeSlotStr;
+          const conflictTime = swapTimes?.conflictTime ?? item.timeSlotStr;
+          setItinerary((prev) => ({
+            ...prev,
+            items: prev.items.map((i) =>
+              i.id === item.id
+                ? { ...i, dayIndex: dayIdx, timeSlotStr: itemTime }
+                : i.id === conflictingItem.id
+                  ? { ...i, dayIndex: item.dayIndex, timeSlotStr: conflictTime }
+                  : i,
+            ),
+          }));
+        } else {
+          alert("Impossibile scambiare con un elemento non ancora in lista. Usa 'Cambia Orario'.");
+        }
+      } else if (action === 'changeTime' && newTime) {
+        const itemExists = itinerary.items.some((i) => i.id === item.id);
 
-      if (itemExists) {
-        setItinerary((prev) => ({
-          ...prev,
-          items: prev.items.map((i) =>
-            i.id === item.id ? { ...i, dayIndex: dayIdx, timeSlotStr: newTime } : i,
-          ),
-        }));
-      } else {
-        const itemToAdd = { ...item, timeSlotStr: newTime };
-        commitNewItem(itemToAdd);
+        if (itemExists) {
+          setItinerary((prev) => ({
+            ...prev,
+            items: prev.items.map((i) =>
+              i.id === item.id ? { ...i, dayIndex: dayIdx, timeSlotStr: newTime } : i,
+            ),
+          }));
+        } else {
+          const itemToAdd = { ...item, timeSlotStr: newTime };
+          commitNewItem(itemToAdd);
+        }
       }
-    }
-    closeModal();
-  };
+      closeModal();
+    },
+    [itinerary.items, setItinerary, commitNewItem, closeModal],
+  );
 
   // 5. RESOLVE DUPLICATE (From Modal)
-  const resolveDuplicate = (
-    poi: PointOfInterest,
-    dayIdx: number,
-    timeSlot: string,
-    existingItem: ItineraryItem,
-    action: 'add' | 'replace',
-  ) => {
-    // Modal globale: preserva il cityId dell'item esistente se il POI non ne ha uno.
-    const targetCityId = resolveDuplicateItemCityId(poi, existingItem);
-    if (!targetCityId) {
-      console.error(
-        '[useDiaryInteractions] Impossibile risolvere duplicato: nessuna sorgente reale di cityId',
-      );
-      // Modal resta aperto (onClose utente) — niente item inventato.
-      return;
-    }
+  const resolveDuplicate = useCallback(
+    (
+      poi: PointOfInterest,
+      dayIdx: number,
+      timeSlot: string,
+      existingItem: ItineraryItem,
+      action: 'add' | 'replace',
+    ) => {
+      // Modal globale: preserva il cityId dell'item esistente se il POI non ne ha uno.
+      // Priorità: poi.cityId → existingItem.cityId → activeCityId.
+      const targetCityId = poi.cityId || existingItem.cityId || activeCityId;
+      if (!targetCityId) {
+        console.error(
+          '[useDiaryInteractions] Impossibile risolvere duplicato: nessuna sorgente reale di cityId',
+        );
+        // Modal resta aperto (onClose utente) — niente item inventato.
+        return;
+      }
 
-    const isResource = isDiaryResourcePoi(poi);
+      const isResource = isDiaryResourcePoi(poi);
 
-    if (action === 'replace') {
-      pushDiaryDeleteAction(pushDiaryUndo, existingItem);
-      removeItem(existingItem.id);
-      const newItem: ItineraryItem = {
-        id: randomUUID(),
-        poi: poi,
-        cityId: targetCityId,
-        dayIndex: dayIdx,
-        timeSlotStr: timeSlot,
-        completed: false,
-        isResource,
-      };
-      commitNewItem(newItem);
-    } else {
-      const newItem: ItineraryItem = {
-        id: `${randomUUID()}_dup`,
-        poi: poi,
-        cityId: targetCityId,
-        dayIndex: dayIdx,
-        timeSlotStr: timeSlot,
-        completed: false,
-        isResource,
-      };
-      commitNewItem(newItem);
-    }
-    closeModal();
-  };
+      if (action === 'replace') {
+        pushDiaryDeleteAction(pushDiaryUndo, existingItem);
+        removeItem(existingItem.id);
+        const newItem: ItineraryItem = {
+          id: randomUUID(),
+          poi: poi,
+          cityId: targetCityId,
+          dayIndex: dayIdx,
+          timeSlotStr: timeSlot,
+          completed: false,
+          isResource,
+        };
+        commitNewItem(newItem);
+      } else {
+        const newItem: ItineraryItem = {
+          id: `${randomUUID()}_dup`,
+          poi: poi,
+          cityId: targetCityId,
+          dayIndex: dayIdx,
+          timeSlotStr: timeSlot,
+          completed: false,
+          isResource,
+        };
+        commitNewItem(newItem);
+      }
+      closeModal();
+    },
+    [activeCityId, pushDiaryUndo, removeItem, commitNewItem, closeModal],
+  );
 
   return {
     confirmAddToItinerary,

@@ -1,6 +1,5 @@
 import type { User } from '@supabase/supabase-js';
 import type React from 'react';
-import { useSharedResourceIndicator } from '@/hooks/useSharedResourceIndicator';
 import type { Suitcase } from '@/types/suitcase';
 import { SuitcaseCard } from './SuitcaseCard';
 
@@ -31,8 +30,6 @@ const SavedSuitcaseCard: React.FC<{
   onDuplicateSuitcase,
   onSelect,
 }) => {
-  const isShared = useSharedResourceIndicator('suitcase', suitcase.id);
-
   return (
     <SuitcaseCard
       suitcase={suitcase}
@@ -40,7 +37,6 @@ const SavedSuitcaseCard: React.FC<{
       isActive={isActive}
       isCloning={isCloning}
       isDiaryAssociable={isDiaryAssociable}
-      isShared={isShared}
       onOpen={onOpenSuitcase}
       onView={onViewSuitcase}
       onAssociate={onRequestAssociate}
@@ -84,7 +80,8 @@ export const SavedSuitcasesSection: React.FC<SavedSuitcasesSectionProps> = ({
   onAddCategory,
 }) => {
   const hoveredSuitcase =
-    savedSuitcases.find((s) => s.id === hoveredItemId) || savedSuitcases[0] || null;
+    savedSuitcases.find((suitcase) => suitcase.id === hoveredItemId) ?? savedSuitcases[0] ?? null;
+  const activeSuitcaseId = hoveredSuitcase?.id ?? null;
 
   return (
     <div>
@@ -102,31 +99,31 @@ export const SavedSuitcasesSection: React.FC<SavedSuitcasesSectionProps> = ({
 
       <div className="grid grid-cols-1 lg:grid-cols-[1fr_420px] gap-8 items-start relative max-w-[1280px] mx-auto w-full px-4 lg:px-0">
         {/* Lista valigie */}
-        <div className="flex flex-col gap-3">
+        <ul aria-label="Valigie salvate" className="flex flex-col gap-3 list-none m-0 p-0">
           {savedSuitcases.map((s) => (
-            <SavedSuitcaseCard
-              key={s.id}
-              suitcase={s}
-              isActive={hoveredItemId === s.id}
-              isCloning={isCloning}
-              isDiaryAssociable={isDiaryAssociable}
-              currentUser={currentUser}
-              onOpenSuitcase={onOpenSuitcase}
-              onViewSuitcase={onViewSuitcase}
-              onRequestAssociate={onRequestAssociate}
-              onDeleteSuitcase={onDeleteSuitcase}
-              onDuplicateSuitcase={onDuplicateSuitcase}
-              onSelect={() => onHover(s.id)}
-            />
+            <li key={s.id} className="list-none">
+              <SavedSuitcaseCard
+                suitcase={s}
+                isActive={s.id === activeSuitcaseId}
+                isCloning={isCloning}
+                isDiaryAssociable={isDiaryAssociable}
+                currentUser={currentUser}
+                onOpenSuitcase={onOpenSuitcase}
+                onViewSuitcase={onViewSuitcase}
+                onRequestAssociate={onRequestAssociate}
+                onDeleteSuitcase={onDeleteSuitcase}
+                onDuplicateSuitcase={onDuplicateSuitcase}
+                onSelect={() => onHover(s.id)}
+              />
+            </li>
           ))}
-        </div>
+        </ul>
 
         {/* Preview dinamica */}
-        <div
-          aria-live="polite"
-          aria-atomic="true"
-          className="block animate-in fade-in slide-in-from-bottom-4 duration-500"
-        >
+        <div className="sr-only" aria-live="polite" aria-atomic="true">
+          {hoveredSuitcase ? `Anteprima: ${hoveredSuitcase.title}` : 'Nessuna anteprima'}
+        </div>
+        <div className="block animate-in fade-in slide-in-from-bottom-4 duration-500">
           <TemplatePreview
             template={hoveredSuitcase}
             sourceTab="saved"

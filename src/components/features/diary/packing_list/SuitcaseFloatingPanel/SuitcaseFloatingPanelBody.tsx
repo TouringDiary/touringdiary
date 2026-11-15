@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { resolveSuitcaseSharedResourceKind } from '@/collaboration/suitcaseResourceKind';
 import { CollaborationLastEditorLine } from '@/components/collaboration/CollaborationLastEditorLine';
 import { CollaborationLiveBar } from '@/components/collaboration/live/CollaborationLiveBar';
@@ -12,14 +12,18 @@ import {
   useCollaborationReadOnly,
 } from '@/context/CollaborationLiveContext';
 import { useUser } from '@/context/UserContext';
-import { phaseHasUnsavedChanges } from '@/domain/save/documentSaveTypes';
+import { type DocumentSavePhase, phaseHasUnsavedChanges } from '@/domain/save/documentSaveTypes';
+import { assertUserSuitcasesReady } from '@/hooks/suitcase/useUserSuitcases';
 import { useGlobalModalEscape } from '@/hooks/useGlobalModalEscape';
 import { useOpenCollaborationShare } from '@/hooks/useOpenCollaborationShare';
-import { useResourcePermission } from '@/hooks/useResourcePermission';
+import {
+  type UseResourcePermissionResult,
+  useResourcePermission,
+} from '@/hooks/useResourcePermission';
 import { applyViaggioAssociationToSuitcase } from '@/services/viaggio/resourceAssociationService';
 import { SUITCASE_MODIFIED_TOAST } from '@/types/toast';
 import { isDraftWorkspaceId } from '@/utils/guestSuitcaseHelper';
-import { isAssociableSuitcase, isTdTemplate } from '@/utils/suitcaseDomain';
+import { isAssociableSuitcase, isTdTemplate, isUserTemplate } from '@/utils/suitcaseDomain';
 import { CategorySetupConfigurationModal } from '../suitcase/CategorySetupConfigurationModal';
 import { RecommendedSuitcaseModal } from '../suitcase/RecommendedSuitcaseModal';
 import { SuitcaseDashboard } from '../suitcase/SuitcaseDashboard';
@@ -28,12 +32,51 @@ import { SuitcaseHeader } from '../suitcase/SuitcaseHeader';
 import { SuitcaseModals } from './components/SuitcaseModals';
 import type { SuitcasePanelComposition } from './hooks/useSuitcasePanelComposition';
 
+type SettledPhaseRead =
+  | { status: 'confirmed'; phase: Exclude<DocumentSavePhase, 'saving'> }
+  | { status: 'phase_pending' }
+  | { status: 'write_in_progress' }
+  | { status: 'unconfirmed' };
+
+async function readSettledPhase(
+  readPhase: () => DocumentSavePhase,
+  isSaving: () => boolean,
+  awaitInFlight: () => Promise<void>,
+  isDocumentCurrent: () => boolean,
+): Promise<SettledPhaseRead> {
+  if (!isDocumentCurrent()) return { status: 'unconfirmed' };
+  if (isSaving()) await awaitInFlight();
+  if (!isDocumentCurrent()) return { status: 'unconfirmed' };
+  if (isSaving()) return { status: 'write_in_progress' };
+  let phase = readPhase();
+  if (phase === 'saving') {
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => resolve());
+    });
+    if (!isDocumentCurrent()) return { status: 'unconfirmed' };
+    if (isSaving()) return { status: 'write_in_progress' };
+    phase = readPhase();
+    if (phase === 'saving') return { status: 'phase_pending' };
+  }
+  return { status: 'confirmed', phase };
+}
+
+/** La fase `saving` a coda ferma non distingue un commit React arretrato da un errore o da modifiche residue non ancora pubblicati. Resta non confermata. */
+function persistedWriteSettled(read: SettledPhaseRead, savedId: string | null): boolean {
+  if (!savedId) return false;
+  if (read.status !== 'confirmed') return false;
+  return read.phase === 'synced';
+}
+
 interface Props {
   composition: SuitcasePanelComposition;
 }
 
 interface SuitcaseFloatingPanelBodyContentProps extends Props {
   canModifyActiveSuitcase: boolean;
+  activeResourcePermission: UseResourcePermissionResult['permission'];
+  isResourcePermissionLoading: boolean;
+  isGuest: boolean;
 }
 
 export const SuitcaseFloatingPanelBody: React.FC<Props> = ({ composition }) => {
@@ -47,22 +90,31 @@ export const SuitcaseFloatingPanelBody: React.FC<Props> = ({ composition }) => {
   const activeSuitcaseIsTdTemplate = data.activeSuitcase
     ? isTdTemplate(data.activeSuitcase)
     : false;
-  const { permission: activeResourcePermission } = useResourcePermission(
-    activeResourceKind,
-    data.activeSuitcase?.id ?? null,
-    isGuest ? null : appUser.id,
-  );
+  const { permission: activeResourcePermission, isLoading: isResourcePermissionLoading } =
+    useResourcePermission(
+      activeResourceKind,
+      data.activeSuitcase?.id ?? null,
+      isGuest ? null : appUser.id,
+    );
 
+  const collaborationCheckApplies =
+    !!data.activeSuitcase && !!activeResourceKind && !isGuest && !activeSuitcaseIsTdTemplate;
   const canModifyActiveSuitcase =
-    !data.activeSuitcase ||
-    activeSuitcaseIsTdTemplate ||
-    activeResourcePermission?.capabilities.canModifyContent !== false;
+    !!data.activeSuitcase &&
+    !activeSuitcaseIsTdTemplate &&
+    (isGuest ||
+      (collaborationCheckApplies &&
+        !isResourcePermissionLoading &&
+        activeResourcePermission?.capabilities.canModifyContent === true));
 
   const isDirtyRef = useRef(false);
-  const suitcaseHasUnsavedChanges = phaseHasUnsavedChanges(suitcaseDocumentSave.phase);
-  useEffect(() => {
-    isDirtyRef.current = suitcaseHasUnsavedChanges;
-  }, [suitcaseHasUnsavedChanges]);
+  const lockDocumentIdRef = useRef(data.activeSuitcase?.id ?? null);
+  const committedPhaseRef = useRef(suitcaseDocumentSave.phase);
+  useLayoutEffect(() => {
+    isDirtyRef.current = phaseHasUnsavedChanges(suitcaseDocumentSave.phase);
+    lockDocumentIdRef.current = data.activeSuitcase?.id ?? null;
+    committedPhaseRef.current = suitcaseDocumentSave.phase;
+  }, [data.activeSuitcase?.id, suitcaseDocumentSave.phase]);
 
   if (showLoadingShell) {
     return (
@@ -94,18 +146,55 @@ export const SuitcaseFloatingPanelBody: React.FC<Props> = ({ composition }) => {
         !activeSuitcaseIsTdTemplate
       }
       onAutoSaveBeforeLockRelease={async () => {
-        // Ignoriamo il valore restituito: serve solo persistere il contenuto prima del rilascio lock.
-        await suitcaseDocumentSave.save();
+        // Il rigetto segnala che il salvataggio non è confermato. Il provider
+        // rilascia comunque il lock nel proprio finally: questo callback non lo trattiene.
+        const originId = lockDocumentIdRef.current;
+        if (!originId) {
+          throw new Error('Documento assente prima del rilascio del lock');
+        }
+        const originWasDraft = isDraftWorkspaceId(originId);
+        const readLockPhase = (sessionAccepted: (sessionId: string | null) => boolean) =>
+          readSettledPhase(
+            () => committedPhaseRef.current,
+            () => suitcaseDocumentSave.isSaving(),
+            () => suitcaseDocumentSave.awaitInFlight(),
+            () => sessionAccepted(lockDocumentIdRef.current),
+          );
+        const phaseBeforeSave = await readLockPhase((sessionId) => sessionId === originId);
+        if (phaseBeforeSave.status !== 'confirmed') {
+          throw new Error('Salvataggio non confermato prima del rilascio del lock');
+        }
+        if (phaseBeforeSave.phase !== 'dirty' && phaseBeforeSave.phase !== 'error') return;
+        const savedId = await suitcaseDocumentSave.save();
+        const phaseAfterSave = await readLockPhase((sessionId) =>
+          originWasDraft ? sessionId === originId || sessionId === savedId : sessionId === originId,
+        );
+        const sessionNow = lockDocumentIdRef.current;
+        if (!persistedWriteSettled(phaseAfterSave, savedId) || suitcaseDocumentSave.isSaving()) {
+          throw new Error('Salvataggio prima del rilascio del lock non riuscito');
+        }
+        if (originWasDraft) {
+          if (isDraftWorkspaceId(savedId) || (sessionNow !== originId && sessionNow !== savedId)) {
+            throw new Error(
+              'Il salvataggio non corrisponde al documento che ha avviato il rilascio',
+            );
+          }
+        } else if (savedId !== originId || sessionNow !== originId) {
+          throw new Error('Il salvataggio non corrisponde al documento che ha avviato il rilascio');
+        }
       }}
       onExitEditMode={() => data.panelState.setViewMode('viewer')}
       onRemoteContentRefresh={async () => {
         if (isDirtyRef.current) return;
-        await data.fetchUserSuitcases();
+        assertUserSuitcasesReady(await data.fetchUserSuitcases());
       }}
     >
       <SuitcaseFloatingPanelBodyContent
         composition={composition}
         canModifyActiveSuitcase={canModifyActiveSuitcase}
+        activeResourcePermission={activeResourcePermission}
+        isResourcePermissionLoading={isResourcePermissionLoading}
+        isGuest={isGuest}
       />
     </CollaborationLiveProvider>
   );
@@ -114,6 +203,9 @@ export const SuitcaseFloatingPanelBody: React.FC<Props> = ({ composition }) => {
 const SuitcaseFloatingPanelBodyContent: React.FC<SuitcaseFloatingPanelBodyContentProps> = ({
   composition,
   canModifyActiveSuitcase,
+  activeResourcePermission,
+  isResourcePermissionLoading,
+  isGuest,
 }) => {
   const {
     data,
@@ -145,7 +237,6 @@ const SuitcaseFloatingPanelBodyContent: React.FC<SuitcaseFloatingPanelBodyConten
   const [suitcaseSaveAsOpen, setSuitcaseSaveAsOpen] = useState(false);
   const [pendingExitAfterSave, setPendingExitAfterSave] = useState(false);
   const [aiModalOpen, setAiModalOpen] = useState(false);
-  const isGuest = !data.currentUser || data.currentUser.role === 'guest';
   const openCollaborationShare = useOpenCollaborationShare();
   const collaborationLive = useCollaborationLive();
   const collaborationReadOnly = useCollaborationReadOnly();
@@ -156,11 +247,9 @@ const SuitcaseFloatingPanelBodyContent: React.FC<SuitcaseFloatingPanelBodyConten
   const activeSuitcaseIsTdTemplate = data.activeSuitcase
     ? isTdTemplate(data.activeSuitcase)
     : false;
-  const { permission: activeResourcePermission } = useResourcePermission(
-    activeResourceKind,
-    data.activeSuitcase?.id ?? null,
-    data.currentUser?.id,
-  );
+  const collaborationCheckApplies =
+    !!data.activeSuitcase && !!activeResourceKind && !isGuest && !activeSuitcaseIsTdTemplate;
+  const canModifyContent = canModifyActiveSuitcase;
 
   const openSuitcaseWithPermission = (id: string, preferredMode: 'viewer' | 'editor') => {
     data.panelState.clearNewSuitcaseSession();
@@ -169,21 +258,45 @@ const SuitcaseFloatingPanelBodyContent: React.FC<SuitcaseFloatingPanelBodyConten
   };
 
   useEffect(() => {
-    if (!data.activeSuitcase || !activeResourcePermission) return;
-    if (
-      !activeResourcePermission.capabilities.canModifyContent &&
-      data.panelState.viewMode === 'editor' &&
-      !activeSuitcaseIsTdTemplate
-    ) {
+    if (!data.activeSuitcase || isResourcePermissionLoading) return;
+    if (!canModifyContent && data.panelState.viewMode === 'editor' && !activeSuitcaseIsTdTemplate) {
       data.panelState.setViewMode('viewer');
     }
-  }, [data.activeSuitcase, activeResourcePermission, data.panelState.viewMode, data.panelState]);
+  }, [
+    data.activeSuitcase,
+    isResourcePermissionLoading,
+    canModifyContent,
+    activeSuitcaseIsTdTemplate,
+    data.panelState.viewMode,
+    data.panelState,
+  ]);
 
   // ESC chiude (annulla) il dialogo unico "Modifiche non salvate" senza uscire dal pannello.
   useGlobalModalEscape(
     data.modalState.showUnsavedChangesModal === true,
     handleCancelUnsavedChanges,
   );
+
+  const activeSuitcaseIdRef = useRef(data.activeSuitcase?.id ?? null);
+  const committedPhaseRef = useRef(suitcaseDocumentSave.phase);
+  const mountedRef = useRef(true);
+  const saveAsConfirmRef = useRef(false);
+  const saveAsCancelRef = useRef(0);
+  const pendingExitAfterSaveRef = useRef(false);
+  pendingExitAfterSaveRef.current = pendingExitAfterSave;
+  useLayoutEffect(() => {
+    activeSuitcaseIdRef.current = data.activeSuitcase?.id ?? null;
+    committedPhaseRef.current = suitcaseDocumentSave.phase;
+  }, [data.activeSuitcase?.id, suitcaseDocumentSave.phase]);
+  const savedAssociationRef = useRef<{ originId: string; savedId: string; name: string } | null>(
+    null,
+  );
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // "Salva" dal dialogo di chiusura: per ospiti rimanda al login, per documenti mai salvati apre
   // SaveAs (richiede un nome), altrimenti salva e poi chiude il pannello.
@@ -193,15 +306,80 @@ const SuitcaseFloatingPanelBodyContent: React.FC<SuitcaseFloatingPanelBodyConten
       handleLogin();
       return;
     }
+    const originId = data.activeSuitcase?.id ?? null;
+    if (!originId) return;
     if (suitcaseDocumentSave.isSuitcaseNeverSaved()) {
       setPendingExitAfterSave(true);
       data.modalState.setShowUnsavedChangesModal(false);
       setSuitcaseSaveAsOpen(true);
       return;
     }
-    const savedId = await suitcaseDocumentSave.save();
+    let savedId: string | null = null;
+    try {
+      savedId = await suitcaseDocumentSave.save();
+    } catch (error: unknown) {
+      console.error(
+        '[SuitcaseFloatingPanelBody] Salvataggio prima della chiusura non riuscito:',
+        error,
+      );
+      data.showToast(
+        'Salvataggio non riuscito',
+        'Le modifiche non sono state salvate. Il documento resta aperto.',
+        'destructive',
+      );
+      return;
+    }
+    let phaseAfterSave: SettledPhaseRead = { status: 'unconfirmed' };
+    if (savedId) {
+      try {
+        phaseAfterSave = await readSettledPhase(
+          () => committedPhaseRef.current,
+          () => suitcaseDocumentSave.isSaving(),
+          () => suitcaseDocumentSave.awaitInFlight(),
+          () => activeSuitcaseIdRef.current === originId,
+        );
+      } catch (error: unknown) {
+        console.error('[SuitcaseFloatingPanelBody] Fase dopo il salvataggio:', error);
+        if (!mountedRef.current) return;
+        data.showToast(
+          'Salvataggio non confermato',
+          'La fase di salvataggio non è confermata. Il documento resta aperto.',
+          'destructive',
+        );
+        return;
+      }
+    }
+    if (!mountedRef.current) return;
+    if (!savedId || savedId !== originId) {
+      data.showToast(
+        'Salvataggio non riuscito',
+        'Le modifiche non sono state salvate. Il documento resta aperto.',
+        'destructive',
+      );
+      return;
+    }
+    if (!persistedWriteSettled(phaseAfterSave, savedId)) {
+      data.showToast(
+        phaseAfterSave.status === 'confirmed'
+          ? 'Salvataggio non completato'
+          : 'Salvataggio non confermato',
+        phaseAfterSave.status === 'confirmed'
+          ? 'Restano modifiche non salvate. Il documento resta aperto.'
+          : 'La fase non è confermata. Il documento resta aperto e non è stata avviata un’altra scrittura.',
+        'destructive',
+      );
+      return;
+    }
+    if (activeSuitcaseIdRef.current !== originId) {
+      data.showToast(
+        'Documento cambiato',
+        'La sessione aperta non è più quella del salvataggio. Il pannello non è stato chiuso.',
+        'destructive',
+      );
+      return;
+    }
     data.modalState.setShowUnsavedChangesModal(false);
-    if (savedId) forceClose();
+    forceClose();
   };
 
   useEffect(() => {
@@ -210,10 +388,15 @@ const SuitcaseFloatingPanelBodyContent: React.FC<SuitcaseFloatingPanelBodyConten
     }
   }, [data.panelState.viewMode, aiModalOpen]);
 
-  // Chiude il modale AI anche quando cambia la valigia attiva (evita che resti aperto su un altro documento).
-  useEffect(() => {
+  // Il modale AI appartiene al documento aperto. Al cambio di id si chiude nel
+  // render, confrontando l'identificativo: così la chiusura resta legata al
+  // documento e non a un effetto che non legge quel valore.
+  const activeSuitcaseDocumentId = data.activeSuitcase?.id ?? null;
+  const [aiModalDocumentId, setAiModalDocumentId] = useState(activeSuitcaseDocumentId);
+  if (aiModalDocumentId !== activeSuitcaseDocumentId) {
+    setAiModalDocumentId(activeSuitcaseDocumentId);
     setAiModalOpen(false);
-  }, [data.activeSuitcase?.id]);
+  }
 
   return (
     <>
@@ -225,7 +408,7 @@ const SuitcaseFloatingPanelBodyContent: React.FC<SuitcaseFloatingPanelBodyConten
         handleConfirmAssociation={handleConfirmAssociation}
         handleSaveOnly={handleSaveOnly}
         handleCancelAssociation={() => data.modalState.setShowAssociationModal(false)}
-        isGuest={!data.currentUser || data.currentUser.role === 'guest'}
+        isGuest={isGuest}
         isDiaryAssociable={data.isDiaryAssociable}
         onLogin={handleLogin}
         blacklistItems={data.blacklistItems}
@@ -242,6 +425,7 @@ const SuitcaseFloatingPanelBodyContent: React.FC<SuitcaseFloatingPanelBodyConten
         pausedDraftKind={
           data.guestSuitcase ? (data.guestSuitcase.workspace_kind ?? 'suitcase') : undefined
         }
+        showToast={data.showToast}
       />
 
       <UnsavedChangesModal
@@ -250,7 +434,7 @@ const SuitcaseFloatingPanelBodyContent: React.FC<SuitcaseFloatingPanelBodyConten
         confirmLabel="Salva"
         discardLabel="Annulla le modifiche"
         cancelLabel="Continua a modificare"
-        isProcessing={suitcaseDocumentSave.phase === 'saving'}
+        isProcessing={suitcaseDocumentSave.phase === 'saving' || suitcaseDocumentSave.isSaving()}
         onSaveAndExit={handleUnsavedSaveAndExit}
         onDiscard={handleDiscardAndExit}
         onCancel={handleCancelUnsavedChanges}
@@ -307,8 +491,12 @@ const SuitcaseFloatingPanelBodyContent: React.FC<SuitcaseFloatingPanelBodyConten
         tempTitle={data.tempTitle}
         titleInputRef={data.titleInputRef}
         saveStatus={data.saveStatus}
-        isLinkedToItinerary={
-          data.linkedSuitcaseIds?.includes(data.panelState.activeTabId || '') || false
+        itineraryLinkStatus={
+          data.linkedSuitcaseIds === null
+            ? 'unverified'
+            : data.linkedSuitcaseIds.includes(data.panelState.activeTabId || '')
+              ? 'linked'
+              : 'unlinked'
         }
         onEditTitle={actions.startEditingTitle}
         onSaveTitle={actions.handleSaveSuitcaseTitle}
@@ -323,7 +511,7 @@ const SuitcaseFloatingPanelBodyContent: React.FC<SuitcaseFloatingPanelBodyConten
         onCreateTemplate={actions.handleCreateTemplate}
         onOpenRecommendedSuitcase={actions.handleOpenRecommendedSuitcase}
         showRecommendedSuitcase={
-          !!data.currentUser && !!data.itineraryId && (data.itineraryCityTypes?.length ?? 0) > 0
+          !isGuest && !!data.itineraryId && (data.itineraryCityTypes?.length ?? 0) > 0
         }
         isDiaryAssociable={data.isDiaryAssociable}
         isAssociable={data.activeSuitcase ? isAssociableSuitcase(data.activeSuitcase) : false}
@@ -338,11 +526,74 @@ const SuitcaseFloatingPanelBodyContent: React.FC<SuitcaseFloatingPanelBodyConten
         isGuest={isGuest}
         onGuestSaveAction={handleLogin}
         onSave={() => {
+          const originId = data.activeSuitcase?.id ?? null;
           if (suitcaseDocumentSave.isSuitcaseNeverSaved()) {
             setSuitcaseSaveAsOpen(true);
-          } else {
-            void suitcaseDocumentSave.save();
+            return;
           }
+          if (!originId) return;
+          void (async () => {
+            let savedId: string | null = null;
+            try {
+              savedId = await suitcaseDocumentSave.save();
+            } catch (error: unknown) {
+              console.error('[SuitcaseFloatingPanelBody] Salvataggio esplicito:', error);
+              if (!mountedRef.current) return;
+              data.showToast(
+                'Salvataggio non riuscito',
+                'Le modifiche non sono state salvate. Riprova.',
+                'destructive',
+              );
+              return;
+            }
+            if (!savedId || savedId !== originId) {
+              if (!mountedRef.current) return;
+              data.showToast(
+                'Salvataggio non riuscito',
+                'Le modifiche non sono state salvate. Riprova.',
+                'destructive',
+              );
+              return;
+            }
+            let settled: SettledPhaseRead;
+            try {
+              settled = await readSettledPhase(
+                () => committedPhaseRef.current,
+                () => suitcaseDocumentSave.isSaving(),
+                () => suitcaseDocumentSave.awaitInFlight(),
+                () => activeSuitcaseIdRef.current === originId,
+              );
+            } catch (error: unknown) {
+              console.error('[SuitcaseFloatingPanelBody] Fase dopo il salvataggio:', error);
+              if (!mountedRef.current) return;
+              data.showToast(
+                'Salvataggio non confermato',
+                'La fase non è confermata. Non è stata avviata un’altra scrittura.',
+                'destructive',
+              );
+              return;
+            }
+            if (!mountedRef.current) return;
+            if (activeSuitcaseIdRef.current !== originId) {
+              data.showToast(
+                'Documento cambiato',
+                'La sessione aperta non è più quella del salvataggio. Il documento resta aperto.',
+                'destructive',
+              );
+              return;
+            }
+            if (!persistedWriteSettled(settled, savedId)) {
+              data.showToast(
+                settled.status === 'confirmed'
+                  ? 'Salvataggio non completato'
+                  : 'Salvataggio non confermato',
+                settled.status === 'confirmed'
+                  ? 'Le modifiche non risultano salvate. Riprova.'
+                  : 'La fase non è confermata. Non è stata avviata un’altra scrittura.',
+                'destructive',
+              );
+            }
+          })();
         }}
         onSaveAs={() => setSuitcaseSaveAsOpen(true)}
         onAutosaveToggle={suitcaseDocumentSave.setAutosaveEnabled}
@@ -360,11 +611,7 @@ const SuitcaseFloatingPanelBodyContent: React.FC<SuitcaseFloatingPanelBodyConten
         totalCount={composition.totalCount}
         progressPerc={composition.progressPerc}
         panelViewMode={data.panelState.viewMode === 'viewer' ? 'viewer' : 'editor'}
-        canToggleViewMode={
-          !!data.activeSuitcase &&
-          !activeSuitcaseIsTdTemplate &&
-          (activeResourcePermission?.capabilities.canModifyContent ?? true)
-        }
+        canToggleViewMode={!!data.activeSuitcase && !activeSuitcaseIsTdTemplate && canModifyContent}
         onSetViewMode={(mode) => data.panelState.setViewMode(mode)}
         showShareButton={
           !!activeResourceKind &&
@@ -383,48 +630,193 @@ const SuitcaseFloatingPanelBodyContent: React.FC<SuitcaseFloatingPanelBodyConten
               }
             : undefined
         }
-        canDeleteResource={activeResourcePermission?.capabilities.canDeleteResource ?? true}
+        canDeleteResource={
+          !!data.activeSuitcase &&
+          !activeSuitcaseIsTdTemplate &&
+          (isGuest ||
+            (collaborationCheckApplies &&
+              !isResourcePermissionLoading &&
+              activeResourcePermission?.capabilities.canDeleteResource === true))
+        }
         canUseTemplateAction={
           !!data.activeSuitcase &&
           activeSuitcaseIsTdTemplate &&
           data.panelState.viewMode === 'viewer'
         }
-        onUseTemplate={
-          data.activeSuitcase && activeSuitcaseIsTdTemplate
-            ? () => actions.handleUseTemplate(data.activeSuitcase!.id)
-            : undefined
-        }
+        onUseTemplate={(() => {
+          const suitcase = data.activeSuitcase;
+          if (!suitcase || !activeSuitcaseIsTdTemplate) return undefined;
+          const templateId = suitcase.id;
+          return () => actions.handleUseTemplate(templateId);
+        })()}
       />
       {suitcaseSaveAsOpen && data.activeSuitcase && (
         <SaveAsModal
           isOpen={suitcaseSaveAsOpen}
           onClose={() => {
+            saveAsCancelRef.current += 1;
+            pendingExitAfterSaveRef.current = false;
+            savedAssociationRef.current = null;
             setSuitcaseSaveAsOpen(false);
             setPendingExitAfterSave(false);
           }}
           onConfirm={async (payload: SaveAsConfirmPayload) => {
-            const isFirst = suitcaseDocumentSave.isSuitcaseNeverSaved();
-            const savedId = isFirst
-              ? await suitcaseDocumentSave.save({ name: payload.name })
-              : await suitcaseDocumentSave.saveAs(payload.name);
-            if (savedId && payload.viaggio && data.currentUser?.id) {
-              try {
-                await applyViaggioAssociationToSuitcase({
-                  suitcaseId: savedId,
-                  userId: data.currentUser.id,
-                  viaggioOptions: payload.viaggio,
-                  title: payload.name,
-                });
-              } catch (linkErr) {
-                console.error('[SuitcaseFloatingPanelBody] viaggio link after save-as:', linkErr);
-              }
+            if (saveAsConfirmRef.current) return;
+            saveAsConfirmRef.current = true;
+            const cancelGeneration = saveAsCancelRef.current;
+            const saveAsCancelled = () => saveAsCancelRef.current !== cancelGeneration;
+            const originId = data.activeSuitcase?.id ?? null;
+            if (!originId) {
+              saveAsConfirmRef.current = false;
+              return;
             }
-            if (savedId) {
+            try {
+              const isFirst = suitcaseDocumentSave.isSuitcaseNeverSaved();
+              const previousSave = savedAssociationRef.current;
+              const sessionMatches =
+                previousSave !== null &&
+                (activeSuitcaseIdRef.current === previousSave.originId ||
+                  activeSuitcaseIdRef.current === previousSave.savedId);
+              const publishedPhase = committedPhaseRef.current;
+              const contentStillMatchesSave =
+                !suitcaseDocumentSave.isSaving() && publishedPhase === 'synced';
+              const reuseSave = Boolean(
+                previousSave &&
+                  sessionMatches &&
+                  previousSave.name === payload.name &&
+                  contentStillMatchesSave,
+              );
+              let savedId: string | null = previousSave && reuseSave ? previousSave.savedId : null;
+              if (
+                previousSave &&
+                previousSave.name === payload.name &&
+                sessionMatches &&
+                !reuseSave
+              ) {
+                if (!mountedRef.current) return;
+                data.showToast(
+                  'Salvataggio non riutilizzato',
+                  suitcaseDocumentSave.isSaving() || publishedPhase === 'saving'
+                    ? 'Una scrittura è ancora da confermare. Il salvataggio precedente non è stato ripetuto e il dialogo resta aperto.'
+                    : 'Il documento è cambiato dopo il salvataggio precedente. Non è stata creata un’altra copia e il dialogo resta aperto.',
+                  'destructive',
+                );
+                return;
+              }
+              if (!reuseSave) {
+                try {
+                  savedId = isFirst
+                    ? await suitcaseDocumentSave.save({ name: payload.name })
+                    : await suitcaseDocumentSave.saveAs(payload.name);
+                } catch (error: unknown) {
+                  console.error('[SuitcaseFloatingPanelBody] Save As:', error);
+                  if (!mountedRef.current || saveAsCancelled()) return;
+                  data.showToast(
+                    'Salvataggio non confermato',
+                    isFirst
+                      ? 'Il salvataggio non è stato confermato. Se la scrittura era già partita, il documento può esistere comunque. Il dialogo resta aperto.'
+                      : 'La copia non è stata confermata su questo documento. Se la scrittura era già partita, la copia può esistere comunque. Il dialogo resta aperto.',
+                    'destructive',
+                  );
+                  return;
+                }
+              }
+              if (saveAsCancelled()) return;
+              if (savedId) {
+                savedAssociationRef.current = { originId, savedId, name: payload.name };
+              }
+              let phase: SettledPhaseRead = { status: 'unconfirmed' };
+              if (savedId) {
+                try {
+                  phase = await readSettledPhase(
+                    () => committedPhaseRef.current,
+                    () => suitcaseDocumentSave.isSaving(),
+                    () => suitcaseDocumentSave.awaitInFlight(),
+                    () => {
+                      const sessionId = activeSuitcaseIdRef.current;
+                      return sessionId === originId || sessionId === savedId;
+                    },
+                  );
+                } catch (error: unknown) {
+                  console.error('[SuitcaseFloatingPanelBody] Fase dopo Save As:', error);
+                  if (!mountedRef.current || saveAsCancelled()) return;
+                  data.showToast(
+                    'Salvataggio non confermato',
+                    'La fase non è confermata. Il dialogo resta aperto e il salvataggio non è stato ripetuto.',
+                    'destructive',
+                  );
+                  return;
+                }
+              }
+              if (!mountedRef.current || saveAsCancelled()) return;
+              if (!savedId || !persistedWriteSettled(phase, savedId)) {
+                const phaseConfirmed = phase.status === 'confirmed';
+                data.showToast(
+                  savedId && phaseConfirmed
+                    ? 'Salvataggio non completato'
+                    : 'Salvataggio non confermato',
+                  savedId
+                    ? phaseConfirmed
+                      ? 'Restano modifiche non salvate. Il dialogo resta aperto e il salvataggio non è stato ripetuto.'
+                      : 'La fase non è confermata. Il dialogo resta aperto e il salvataggio non è stato ripetuto.'
+                    : isFirst
+                      ? 'Il salvataggio non è stato confermato. Se la scrittura era già partita, il documento può esistere comunque. Il dialogo resta aperto.'
+                      : 'La copia non è stata confermata su questo documento. Se la scrittura era già partita, la copia può esistere comunque. Il dialogo resta aperto.',
+                  'destructive',
+                );
+                return;
+              }
+              const sessionNow = activeSuitcaseIdRef.current;
+              if (sessionNow !== originId && sessionNow !== savedId) {
+                if (!mountedRef.current) return;
+                data.showToast(
+                  'Documento cambiato',
+                  'La sessione aperta è cambiata. L’associazione al diario non è stata eseguita e il dialogo resta aperto.',
+                  'destructive',
+                );
+                return;
+              }
+              savedAssociationRef.current = { originId, savedId, name: payload.name };
+              if (payload.viaggio && data.currentUser?.id) {
+                try {
+                  await applyViaggioAssociationToSuitcase({
+                    suitcaseId: savedId,
+                    userId: data.currentUser.id,
+                    viaggioOptions: payload.viaggio,
+                    title: payload.name,
+                  });
+                  if (!mountedRef.current || saveAsCancelled()) return;
+                } catch (linkErr) {
+                  console.error('[SuitcaseFloatingPanelBody] viaggio link after save-as:', linkErr);
+                  if (!mountedRef.current || saveAsCancelled()) return;
+                  data.showToast(
+                    'Valigia salvata',
+                    'Il salvataggio è riuscito, ma l’associazione al diario non è andata a buon fine. Il dialogo resta aperto: puoi riprovare l’associazione senza salvare di nuovo.',
+                    'destructive',
+                  );
+                  return;
+                }
+              }
+              const sessionAfterLink = activeSuitcaseIdRef.current;
+              if (sessionAfterLink !== originId && sessionAfterLink !== savedId) {
+                if (!mountedRef.current) return;
+                data.showToast(
+                  'Documento cambiato',
+                  'La sessione aperta è cambiata durante l’associazione. Il dialogo e il pannello restano come sono.',
+                  'destructive',
+                );
+                return;
+              }
+              if (!mountedRef.current || saveAsCancelled()) return;
+              savedAssociationRef.current = null;
               setSuitcaseSaveAsOpen(false);
-              if (pendingExitAfterSave) {
+              if (pendingExitAfterSaveRef.current) {
+                pendingExitAfterSaveRef.current = false;
                 setPendingExitAfterSave(false);
                 forceClose();
               }
+            } finally {
+              saveAsConfirmRef.current = false;
             }
           }}
           currentName={data.activeSuitcase.title}
@@ -444,7 +836,7 @@ const SuitcaseFloatingPanelBodyContent: React.FC<SuitcaseFloatingPanelBodyConten
               tripSuitcases={data.tripSuitcases}
               savedSuitcases={data.savedSuitcases}
               allSuitcases={[...data.globalTemplates, ...data.userSuitcases]}
-              linkedSuitcaseIds={data.linkedSuitcaseIds || []}
+              linkedSuitcaseIds={data.linkedSuitcaseIds}
               activeTabId={data.panelState.activeTabId}
               hoveredItemId={data.panelState.hoveredItemId}
               onLinkSuitcase={actions.handleLinkExisting}
@@ -470,15 +862,27 @@ const SuitcaseFloatingPanelBodyContent: React.FC<SuitcaseFloatingPanelBodyConten
               onUseTemplate={(id) => actions.handleUseTemplate(id)}
               templatePreviewOverlays={data.templatePreviewOverlays}
               onTemplatePreviewOverlayChange={data.updateTemplatePreviewOverlay}
-              onDuplicateEntity={actions.handleDuplicateEntity}
+              onDuplicateEntity={(id) => {
+                const entity =
+                  data.userSuitcases.find((s) => s.id === id) ??
+                  data.globalTemplates.find((s) => s.id === id) ??
+                  data.savedSuitcases.find((s) => s.id === id) ??
+                  data.tripSuitcases.find((s) => s.id === id);
+                const isTemplate = !!entity && (isTdTemplate(entity) || isUserTemplate(entity));
+                data.modalState.setEntityToDuplicate({
+                  id,
+                  kind: isTemplate ? 'template' : 'suitcase',
+                  title:
+                    entity?.title?.replace(/^Template\s+/i, '') ||
+                    (isTemplate ? 'Template' : 'Valigia'),
+                });
+              }}
               onRequestAssociate={(id) => data.modalState.setSuitcaseToAssociate(id)}
               onCreateSuitcase={actions.handleCreateNew}
               onCreateTemplate={actions.handleCreateTemplate}
               onOpenRecommendedSuitcase={actions.handleOpenRecommendedSuitcase}
               showRecommendedSuitcase={
-                !!data.currentUser &&
-                !!data.itineraryId &&
-                (data.itineraryCityTypes?.length ?? 0) > 0
+                !isGuest && !!data.itineraryId && (data.itineraryCityTypes?.length ?? 0) > 0
               }
               onSaveAsTemplate={actions.handleSaveAsTemplate}
               onAddCategory={actions.handleAddCategoryFromPreview}
@@ -500,8 +904,31 @@ const SuitcaseFloatingPanelBodyContent: React.FC<SuitcaseFloatingPanelBodyConten
                 });
               }}
               onSaveTitle={async (id, title) => {
-                await data.mutations.updateSuitcase(id, { title: title.trim() });
-                await data.fetchUserSuitcases();
+                try {
+                  await data.mutations.updateSuitcase(id, { title: title.trim() });
+                } catch (error: unknown) {
+                  console.error('[SuitcaseFloatingPanelBody] Salvataggio titolo:', error);
+                  data.showToast(
+                    'Titolo non salvato',
+                    'Non è stato possibile salvare il titolo. Riprova.',
+                    'destructive',
+                  );
+                  return;
+                }
+                try {
+                  assertUserSuitcasesReady(await data.fetchUserSuitcases());
+                } catch (error: unknown) {
+                  console.error(
+                    '[SuitcaseFloatingPanelBody] Aggiornamento elenco dopo titolo:',
+                    error,
+                  );
+                  data.showToast(
+                    'Elenco non aggiornato',
+                    'Il titolo è stato salvato, ma l’elenco non si è aggiornato.',
+                    'destructive',
+                  );
+                  return;
+                }
                 data.showToast(
                   SUITCASE_MODIFIED_TOAST.message,
                   SUITCASE_MODIFIED_TOAST.description,
@@ -525,14 +952,22 @@ const SuitcaseFloatingPanelBodyContent: React.FC<SuitcaseFloatingPanelBodyConten
               onContinueGuestSuitcase={actions.handleContinueGuestWorkspace}
               isLoadingGlobalTemplates={data.isLoadingGlobalTemplates}
               globalTemplatesFetchError={data.globalTemplatesFetchError}
-              isGuest={!data.currentUser}
+              isGuest={isGuest}
               onLogin={handleLogin}
             />
           )}
-          {(data.panelState.viewMode === 'editor' || data.panelState.viewMode === 'viewer') &&
-            data.activeSuitcase && (
+          {(() => {
+            const suitcase = data.activeSuitcase;
+            if (
+              (data.panelState.viewMode !== 'editor' && data.panelState.viewMode !== 'viewer') ||
+              !suitcase
+            ) {
+              return null;
+            }
+            const suitcaseId = suitcase.id;
+            return (
               <SuitcaseEditorView
-                suitcase={data.activeSuitcase}
+                suitcase={suitcase}
                 readOnly={
                   data.panelState.viewMode === 'viewer' ||
                   activeSuitcaseIsTdTemplate ||
@@ -540,20 +975,35 @@ const SuitcaseFloatingPanelBodyContent: React.FC<SuitcaseFloatingPanelBodyConten
                   collaborationReadOnly
                 }
                 categorySetupOverlay={
-                  activeSuitcaseIsTdTemplate
-                    ? data.templatePreviewOverlays[data.activeSuitcase.id]
-                    : undefined
+                  activeSuitcaseIsTdTemplate ? data.templatePreviewOverlays[suitcaseId] : undefined
                 }
                 onCategorySetupOverlayChange={
                   activeSuitcaseIsTdTemplate
-                    ? (updater) =>
-                        data.updateTemplatePreviewOverlay(data.activeSuitcase!.id, updater)
+                    ? (updater) => data.updateTemplatePreviewOverlay(suitcaseId, updater)
                     : undefined
                 }
                 {...editorLogic}
                 onUpdateSuitcase={async (updates) => {
-                  await data.mutations.updateSuitcase(data.activeSuitcase!.id, updates);
-                  await data.fetchUserSuitcases();
+                  let appliedLocally = false;
+                  try {
+                    data.handleUpdateSuitcaseLocal(suitcaseId, updates);
+                    appliedLocally = true;
+                    if (!isDraftWorkspaceId(suitcaseId)) {
+                      suitcaseDocumentSave.notifyLocalMutation();
+                    }
+                  } catch (error: unknown) {
+                    console.error(
+                      '[SuitcaseFloatingPanelBody] Aggiornamento locale della valigia non riuscito:',
+                      error,
+                    );
+                    data.showToast(
+                      appliedLocally ? 'Modifica applicata in locale' : 'Modifica non applicata',
+                      appliedLocally
+                        ? 'La modifica è nella valigia, ma il salvataggio differito non è stato registrato. Non è stata ripetuta.'
+                        : 'La modifica non è stata applicata alla valigia. Riprova.',
+                      'destructive',
+                    );
+                  }
                 }}
                 onUpdateSuitcaseLocal={data.handleUpdateSuitcaseLocal}
                 onSeedAi={data.handleSeedAi}
@@ -584,21 +1034,20 @@ const SuitcaseFloatingPanelBodyContent: React.FC<SuitcaseFloatingPanelBodyConten
                 isAddingNewCategory={data.panelState.isAddingNewCategory}
                 setIsAddingNewCategory={data.panelState.setIsAddingNewCategory}
                 showGuestWarning={
-                  !data.currentUser &&
-                  !!data.activeSuitcase?.id &&
-                  isDraftWorkspaceId(data.activeSuitcase.id)
+                  isGuest && !!data.activeSuitcase?.id && isDraftWorkspaceId(data.activeSuitcase.id)
                 }
                 panelViewMode={data.panelState.viewMode === 'viewer' ? 'viewer' : 'editor'}
                 onSetViewMode={(mode) => data.panelState.setViewMode(mode)}
                 onUseTemplate={
                   activeSuitcaseIsTdTemplate
-                    ? () => actions.handleUseTemplate(data.activeSuitcase!.id)
+                    ? () => actions.handleUseTemplate(suitcaseId)
                     : undefined
                 }
                 aiModalOpen={aiModalOpen}
                 onAiModalOpenChange={setAiModalOpen}
               />
-            )}
+            );
+          })()}
         </div>
       </div>
     </>

@@ -1,4 +1,12 @@
-import { type MutableRefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type MutableRefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useConfig } from '@/context/ConfigContext';
 import { useItinerary } from '@/context/ItineraryContext';
 import { useUI } from '@/context/UIContext';
@@ -21,8 +29,6 @@ import {
   getGuestSuitcase,
   isDraftWorkspaceId,
   mapDraftLocalRejectionsToRuntime,
-  preserveDraftLocalStorageFields,
-  saveGuestSuitcase,
 } from '@/utils/guestSuitcaseHelper';
 import { isDiaryAssociable as checkDiaryAssociable } from '@/utils/itineraryAssociability';
 import { isTdTemplate } from '@/utils/suitcaseDomain';
@@ -50,6 +56,8 @@ export type SeedItemsLocallyFn = (
 
 export interface SuitcasePanelDataOptions {
   seedItemsLocallyRef?: MutableRefObject<SeedItemsLocallyFn | null>;
+  /** Diario aperto con questo pannello azzerato da clearItinerary. */
+  onBoundDiaryCleared?: () => void;
 }
 
 export const useSuitcasePanelData = (
@@ -60,7 +68,23 @@ export const useSuitcasePanelData = (
 ) => {
   const { itinerary, savedProjects, saveProject } = useItinerary();
   const { cityManifest } = useUser();
-  const itineraryId = itinerary?.id ?? propItineraryId ?? null;
+  const liveItineraryId = itinerary?.id ?? null;
+  const previousLiveItineraryIdRef = useRef(liveItineraryId);
+  const [boundDiaryCleared, setBoundDiaryCleared] = useState(false);
+  const onBoundDiaryCleared = panelOptions?.onBoundDiaryCleared;
+
+  // L'id passato all'apertura è uno snapshot. Dopo lo svuotamento del diario (id null)
+  // non va riusato: altrimenti il tab DIARIO continua a leggere le valigie del diario rimosso.
+  useLayoutEffect(() => {
+    const previousLiveId = previousLiveItineraryIdRef.current;
+    previousLiveItineraryIdRef.current = liveItineraryId;
+    if (boundDiaryCleared || propItineraryId === null || liveItineraryId !== null) return;
+    if (previousLiveId !== propItineraryId) return;
+    setBoundDiaryCleared(true);
+    onBoundDiaryCleared?.();
+  }, [boundDiaryCleared, liveItineraryId, onBoundDiaryCleared, propItineraryId]);
+
+  const itineraryId = boundDiaryCleared ? null : (liveItineraryId ?? propItineraryId ?? null);
   const isDiaryAssociable = useMemo(() => checkDiaryAssociable(itinerary), [itinerary]);
 
   const { configs } = useConfig();
@@ -105,6 +129,12 @@ export const useSuitcasePanelData = (
   );
 
   const toastTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
+    };
+  }, []);
 
   const showToast = useCallback(
     (message: string, description?: string, variant: ToastVariant = 'success') => {
@@ -157,8 +187,7 @@ export const useSuitcasePanelData = (
   } = useUserSuitcases(currentUser?.id);
 
   const userSuitcasesRef = useRef(userSuitcases);
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     userSuitcasesRef.current = userSuitcases;
   }, [userSuitcases]);
 
@@ -187,6 +216,10 @@ export const useSuitcasePanelData = (
   const [isBlacklistFlashing, setIsBlacklistFlashing] = useState(false);
   const blacklistFlashTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const blacklistLoadedForIdRef = useRef<string | null>(null);
+  const blacklistRequestRef = useRef(0);
+  const activeSuitcaseIdRef = useRef<string | null>(activeSuitcase?.id ?? null);
+  const blacklistSessionId = currentUser?.id ?? null;
+  const blacklistSessionRef = useRef<string | null>(blacklistSessionId);
 
   useEffect(() => {
     return () => {
@@ -196,10 +229,28 @@ export const useSuitcasePanelData = (
     };
   }, []);
 
-  useEffect(() => {
-    setBlacklistItems([]);
+  const activeSuitcaseId = activeSuitcase?.id ?? null;
+  const blacklistIdentityKey = `${blacklistSessionId ?? ''}\0${activeSuitcaseId ?? ''}`;
+  const clearedBlacklistIdentityRef = useRef(blacklistIdentityKey);
+  useLayoutEffect(() => {
+    if (
+      activeSuitcaseIdRef.current === activeSuitcaseId &&
+      blacklistSessionRef.current === blacklistSessionId
+    ) {
+      return;
+    }
+    activeSuitcaseIdRef.current = activeSuitcaseId;
+    blacklistSessionRef.current = blacklistSessionId;
+    blacklistRequestRef.current += 1;
     blacklistLoadedForIdRef.current = null;
-  }, [activeSuitcase?.id]);
+  }, [activeSuitcaseId, blacklistSessionId]);
+
+  useEffect(() => {
+    if (clearedBlacklistIdentityRef.current === blacklistIdentityKey) return;
+    clearedBlacklistIdentityRef.current = blacklistIdentityKey;
+    setBlacklistItems([]);
+    setIsFetchingBlacklist(false);
+  }, [blacklistIdentityKey]);
 
   const triggerBlacklistFlash = useCallback(() => {
     if (blacklistFlashTimeoutRef.current) clearTimeout(blacklistFlashTimeoutRef.current);
@@ -207,12 +258,22 @@ export const useSuitcasePanelData = (
     blacklistFlashTimeoutRef.current = setTimeout(() => setIsBlacklistFlashing(false), 2000);
   }, []);
 
+  const activeDraftPresent =
+    activeSuitcaseId !== null &&
+    isDraftWorkspaceId(activeSuitcaseId) &&
+    guestSuitcase?.id === activeSuitcaseId;
+
   const fetchBlacklist = useCallback(
     async (options?: { force?: boolean }) => {
       const suitcaseId = activeSuitcase?.id;
+      if ((suitcaseId ?? null) !== activeSuitcaseIdRef.current) return;
+      if (blacklistSessionRef.current !== blacklistSessionId) return;
+
       if (!suitcaseId) {
+        blacklistRequestRef.current += 1;
         setBlacklistItems([]);
         blacklistLoadedForIdRef.current = null;
+        setIsFetchingBlacklist(false);
         return;
       }
 
@@ -220,32 +281,72 @@ export const useSuitcasePanelData = (
         return;
       }
 
+      const requestId = blacklistRequestRef.current + 1;
+      blacklistRequestRef.current = requestId;
+      const sessionAtStart = blacklistSessionId;
+      const isCurrent = () =>
+        blacklistRequestRef.current === requestId &&
+        activeSuitcaseIdRef.current === suitcaseId &&
+        blacklistSessionRef.current === sessionAtStart;
+
       if (isDraftWorkspaceId(suitcaseId)) {
-        const draft = getGuestSuitcase();
-        const locals = draft?.id === suitcaseId ? getDraftLocalRejections(draft) : [];
-        setBlacklistItems(mapDraftLocalRejectionsToRuntime(locals, suitcaseId));
-        blacklistLoadedForIdRef.current = suitcaseId;
+        if (!activeDraftPresent) {
+          if (!isCurrent()) return;
+          blacklistLoadedForIdRef.current = null;
+          setBlacklistItems([]);
+          setIsFetchingBlacklist(false);
+          return;
+        }
+        try {
+          const draft = getGuestSuitcase();
+          if (!isCurrent()) return;
+          if (!draft || draft.id !== suitcaseId) {
+            blacklistLoadedForIdRef.current = null;
+            setBlacklistItems([]);
+            setIsFetchingBlacklist(false);
+            console.error(
+              '[useSuitcasePanelData] Bozza assente o non corrispondente: blacklist non verificata.',
+            );
+            return;
+          }
+          const locals = getDraftLocalRejections(draft);
+          setBlacklistItems(mapDraftLocalRejectionsToRuntime(locals, suitcaseId));
+          blacklistLoadedForIdRef.current = suitcaseId;
+          setIsFetchingBlacklist(false);
+        } catch (error: unknown) {
+          console.error(
+            '[useSuitcasePanelData] Lettura rifiuti della bozza non verificata:',
+            error,
+          );
+          if (isCurrent()) {
+            blacklistLoadedForIdRef.current = null;
+            setBlacklistItems([]);
+            setIsFetchingBlacklist(false);
+          }
+        }
         return;
       }
 
       setIsFetchingBlacklist(true);
       try {
         const rejections = await getRejectionsBySuitcaseAsync(suitcaseId);
+        if (!isCurrent()) return;
         setBlacklistItems(rejections);
         blacklistLoadedForIdRef.current = suitcaseId;
-      } catch (e) {
-        console.error('[useSuitcasePanelData] Error fetching blacklist:', e);
+      } catch (error: unknown) {
+        console.error('[useSuitcasePanelData] Error fetching blacklist:', error);
+        if (isCurrent()) blacklistLoadedForIdRef.current = null;
       } finally {
-        setIsFetchingBlacklist(false);
+        if (isCurrent()) setIsFetchingBlacklist(false);
       }
     },
-    [activeSuitcase?.id],
+    [activeDraftPresent, activeSuitcase?.id, blacklistSessionId],
   );
 
   // Carica blacklist al cambio valigia attiva — badge toolbar corretto senza aprire Rifiutati.
   useEffect(() => {
     void fetchBlacklist();
-  }, [activeSuitcase?.id, fetchBlacklist]);
+  }, [fetchBlacklist]);
 
   /**
    * 7. Readiness selectors
@@ -261,6 +362,10 @@ export const useSuitcasePanelData = (
    * quindi basta sapere che:
    * - loading terminato
    * - linkedSuitcaseIds disponibili
+   *
+   * `null` è una lettura non ancora verificata. Una lista non nulla è l'ultima
+   * verifica riuscita: un refresh fallito dello stesso itinerario non è
+   * osservabile qui, perché il lifecycle conserva la lista precedente.
    */
 
   /**
@@ -288,39 +393,129 @@ export const useSuitcasePanelData = (
   const hasInitializedTab = useRef(false);
   /** Intent di apertura da modalProps — consumato una sola volta; la navigazione interna usa activeTabId. */
   const appliedInitialSuitcaseIdRef = useRef<string | null>(null);
+  const initialIntentBaselineRef = useRef<{
+    id: string;
+    tab: string | null;
+    mode: SuitcasePanelViewMode;
+  } | null>(null);
+  const [unresolvedInitialSuitcaseId, setUnresolvedInitialSuitcaseId] = useState<string | null>(
+    null,
+  );
+  const observedAccountRef = useRef<string | null | undefined>(undefined);
 
-  const dataReady = !isLoadingUser && linkedSuitcaseIds !== null;
+  const accountId = currentUser?.id ?? null;
+  const [suitcasesReadyForAccountId, setSuitcasesReadyForAccountId] = useState<
+    string | null | undefined
+  >(undefined);
+  const suitcaseLoadSeenForAccountRef = useRef<string | null | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (isLoadingUser) {
+      suitcaseLoadSeenForAccountRef.current = accountId;
+      return;
+    }
+    if (
+      suitcaseLoadSeenForAccountRef.current === accountId &&
+      suitcasesReadyForAccountId !== accountId
+    ) {
+      setSuitcasesReadyForAccountId(accountId);
+    }
+  }, [accountId, isLoadingUser, suitcasesReadyForAccountId]);
+  const dataReady =
+    suitcasesReadyForAccountId === accountId && !isLoadingUser && linkedSuitcaseIds !== null;
 
-  const { setSourceTab } = panelState;
+  useEffect(() => {
+    if (observedAccountRef.current === undefined) {
+      observedAccountRef.current = accountId;
+      return;
+    }
+    if (observedAccountRef.current === accountId) return;
+    observedAccountRef.current = accountId;
+    hasInitializedTab.current = false;
+    appliedInitialSuitcaseIdRef.current = null;
+    initialIntentBaselineRef.current = null;
+    previousTripCount.current = 0;
+    previousSavedCount.current = 0;
+    setUnresolvedInitialSuitcaseId(null);
+  }, [accountId]);
+
+  const { activeTabId, setActiveTabId, setSourceTab, setViewMode, sourceTab, viewMode } =
+    panelState;
   const tripCount = tripSuitcases.length;
   const savedCount = savedSuitcases.length;
 
   useEffect(() => {
     if (!initialSuitcaseId) {
       appliedInitialSuitcaseIdRef.current = null;
+      initialIntentBaselineRef.current = null;
+      if (unresolvedInitialSuitcaseId !== null) setUnresolvedInitialSuitcaseId(null);
       return;
+    }
+    if (initialIntentBaselineRef.current?.id !== initialSuitcaseId) {
+      initialIntentBaselineRef.current = {
+        id: initialSuitcaseId,
+        tab: activeTabId,
+        mode: viewMode,
+      };
     }
     if (!dataReady || appliedInitialSuitcaseIdRef.current === initialSuitcaseId) return;
 
-    const entity =
-      userSuitcases.find((s) => s.id === initialSuitcaseId) ??
-      globalTemplates.find((s) => s.id === initialSuitcaseId);
+    const userEntity = userSuitcases.find((suitcase) => suitcase.id === initialSuitcaseId);
+    if (!userEntity && isLoadingGlobalTemplates) return;
 
-    panelState.setActiveTabId(initialSuitcaseId);
-    panelState.setViewMode(entity && isTdTemplate(entity) ? 'viewer' : 'editor');
+    const entity =
+      userEntity ?? globalTemplates.find((template) => template.id === initialSuitcaseId);
+    if (!entity) {
+      if (unresolvedInitialSuitcaseId !== initialSuitcaseId) {
+        setUnresolvedInitialSuitcaseId(initialSuitcaseId);
+      }
+      return;
+    }
+
+    const intentBaseline = initialIntentBaselineRef.current;
+    const userMovedBeforeOpen =
+      intentBaseline !== null &&
+      (intentBaseline.tab !== activeTabId || intentBaseline.mode !== viewMode);
+    if (userMovedBeforeOpen) {
+      if (unresolvedInitialSuitcaseId !== null) setUnresolvedInitialSuitcaseId(null);
+      appliedInitialSuitcaseIdRef.current = initialSuitcaseId;
+      return;
+    }
+
+    if (unresolvedInitialSuitcaseId !== null) setUnresolvedInitialSuitcaseId(null);
+    setActiveTabId(initialSuitcaseId);
+    setViewMode(isTdTemplate(entity) ? 'viewer' : 'editor');
     hasInitializedTab.current = true;
     appliedInitialSuitcaseIdRef.current = initialSuitcaseId;
-  }, [initialSuitcaseId, dataReady, userSuitcases, globalTemplates]);
+  }, [
+    initialSuitcaseId,
+    dataReady,
+    userSuitcases,
+    globalTemplates,
+    isLoadingGlobalTemplates,
+    setActiveTabId,
+    setViewMode,
+    unresolvedInitialSuitcaseId,
+    activeTabId,
+    viewMode,
+  ]);
 
   useEffect(() => {
-    if (!dataReady || hasInitializedTab.current || initialSuitcaseId) return;
+    if (!dataReady || hasInitializedTab.current) return;
+    if (initialSuitcaseId && unresolvedInitialSuitcaseId !== initialSuitcaseId) return;
 
     const initialTab = resolveDefaultSuitcaseTab(tripCount, savedCount);
     setSourceTab(initialTab);
     hasInitializedTab.current = true;
     previousTripCount.current = tripCount;
     previousSavedCount.current = savedCount;
-  }, [dataReady, currentUser, tripCount, savedCount, setSourceTab, initialSuitcaseId]);
+  }, [
+    dataReady,
+    tripCount,
+    savedCount,
+    setSourceTab,
+    initialSuitcaseId,
+    unresolvedInitialSuitcaseId,
+  ]);
 
   useEffect(() => {
     if (!dataReady || !hasInitializedTab.current) return;
@@ -330,9 +525,9 @@ export const useSuitcasePanelData = (
     if (
       tripCount !== previousTripCount.current ||
       (savedCount !== previousSavedCount.current &&
-        (panelState.sourceTab === 'default' || panelState.sourceTab === 'start'))
+        (sourceTab === 'default' || sourceTab === 'start'))
     ) {
-      if (panelState.activeTabId && isDraftWorkspaceId(panelState.activeTabId)) {
+      if (activeTabId && isDraftWorkspaceId(activeTabId)) {
         previousTripCount.current = tripCount;
         previousSavedCount.current = savedCount;
         return;
@@ -342,17 +537,10 @@ export const useSuitcasePanelData = (
 
     previousTripCount.current = tripCount;
     previousSavedCount.current = savedCount;
-  }, [
-    dataReady,
-    currentUser,
-    tripCount,
-    savedCount,
-    setSourceTab,
-    panelState.sourceTab,
-    panelState.activeTabId,
-  ]);
+  }, [dataReady, tripCount, savedCount, setSourceTab, sourceTab, activeTabId]);
 
   const prevPanelViewModeRef = useRef<SuitcasePanelViewMode | null>(null);
+  const selectorRefreshRef = useRef(0);
 
   // Refresh selector: solo al ritorno da editor/viewer (mount iniziale coperto da lifecycle + useUserSuitcases).
   useEffect(() => {
@@ -362,8 +550,38 @@ export const useSuitcasePanelData = (
     if (panelState.viewMode !== 'selector') return;
     if (prevViewMode === null || prevViewMode === 'selector') return;
 
-    void fetchLinkedIds();
-    void fetchUserSuitcases();
+    const refreshId = selectorRefreshRef.current + 1;
+    selectorRefreshRef.current = refreshId;
+    const sessionAtStart = blacklistSessionRef.current;
+    const refreshStillCurrent = () =>
+      selectorRefreshRef.current === refreshId &&
+      prevPanelViewModeRef.current === 'selector' &&
+      blacklistSessionRef.current === sessionAtStart;
+
+    void fetchLinkedIds().then(
+      (result) => {
+        if (!refreshStillCurrent()) return;
+        if (result.status === 'unavailable') {
+          console.error('[useSuitcasePanelData] Aggiornamento collegamenti non disponibile.');
+        }
+      },
+      (error: unknown) => {
+        if (!refreshStillCurrent()) return;
+        console.error('[useSuitcasePanelData] Aggiornamento collegamenti:', error);
+      },
+    );
+    void fetchUserSuitcases().then(
+      (result) => {
+        if (!refreshStillCurrent()) return;
+        if (result.status !== 'ready') {
+          console.error('[useSuitcasePanelData] Aggiornamento valigie non disponibile.');
+        }
+      },
+      (error: unknown) => {
+        if (!refreshStillCurrent()) return;
+        console.error('[useSuitcasePanelData] Aggiornamento valigie:', error);
+      },
+    );
   }, [panelState.viewMode, fetchLinkedIds, fetchUserSuitcases]);
 
   /**
@@ -387,20 +605,9 @@ export const useSuitcasePanelData = (
 
   const handleUpdateSuitcaseLocal = useCallback(
     (id: string, updates: Partial<Suitcase>) => {
-      setUserSuitcases((prev) => {
-        const next = prev.map((s) => (s.id === id ? { ...s, ...updates } : s));
-
-        if (!isDraftWorkspaceId(id)) return next;
-
-        const draftSc = next.find((s) => s.id === id);
-        if (!draftSc) return next;
-
-        const preserved = preserveDraftLocalStorageFields(draftSc);
-        saveGuestSuitcase(preserved);
-        return next.map((s) => (s.id === id ? preserved : s));
-      });
+      setUserSuitcases((prev) => prev.map((s) => (s.id === id ? { ...s, ...updates } : s)));
     },
-    [setUserSuitcases, currentUser],
+    [setUserSuitcases],
   );
 
   /**

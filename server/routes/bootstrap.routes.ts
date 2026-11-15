@@ -62,8 +62,9 @@ const PUBLIC_DESIGN_KEYS = PUBLIC_DESIGN_COLUMNS.split(', ');
 const PUBLIC_MESSAGE_COLUMNS =
   'key, type, label, title_template, body_template, variables, ui_config, device_target';
 
-function unavailable(res: Response, logLabel: string, error: string): void {
-  console.error(logLabel);
+function unavailable(res: Response, logLabel: string, error: string, detail?: string): void {
+  if (detail) console.error(logLabel, detail);
+  else console.error(logLabel);
   res.setHeader('Cache-Control', 'no-store');
   res.status(500).json({ success: false, error });
 }
@@ -71,19 +72,21 @@ function unavailable(res: Response, logLabel: string, error: string): void {
 const POSTGREST_PAGE_SIZE = 1000;
 
 /**
- * `<=` confronta solo le righe già ricevute, in UTF-16. Non simula una collation assente.
- * Se PostgreSQL restituisce una sequenza che in JavaScript non cresce, la lettura si interrompe.
- * Una riga con lo stesso cursore rimasta oltre il limite di pagina non è visibile qui:
- * la query successiva usa `.gt` e può escluderla. Questo cursore è completo solo se è univoco.
+ * La pagina successiva usa `.gt` sullo stesso campo di `.order`, entrambi valutati da
+ * PostgreSQL. L'ultima chiave della pagina è quindi il cursore della query successiva.
+ * Il confronto lessicografico JavaScript non è la collation del database e non decide
+ * se la sequenza è completa.
+ *
+ * Un cursore vuoto non identifica una riga. Un cursore già visto non avanza: `.gt`
+ * non può distinguere due righe con lo stesso valore e la query successiva ripeterebbe
+ * la pagina. La lettura si interrompe invece di restituire un elenco parziale.
  *
  * `sponsors.id` è uuid e PRIMARY KEY in 20260415. Due righe non possono condividerlo.
- * L'ordine uuid coincide col testo solo se ogni valore è esadecimale nella stessa forma.
- * La forma restituita da PostgREST non è nel repository.
  * `profiles.id` è uuid: le FK `uuid REFERENCES public.profiles(id)` esigono un vincolo univoco.
- * Vale lo stesso limite sulla forma testuale.
  * `system_messages.key` è stringa obbligatoria nei tipi generati. Le INSERT usano ON CONFLICT (key):
  * PostgreSQL le accetta solo con un indice o vincolo univoco su key. Il CREATE di quel vincolo
- * non è nelle migrazioni. La collation non è nel repository.
+ * non è nelle migrazioni. Due stringhe distinte che la collation rende uguali restano
+ * indistinguibili per `.gt`: il controllo vede solo il valore restituito.
  */
 export async function readAllByCursor<T>(
   label: string,
@@ -93,25 +96,27 @@ export async function readAllByCursor<T>(
   cursorOf: (row: T) => string | null,
 ): Promise<T[]> {
   const rows: T[] = [];
+  const seenCursors = new Set<string>();
   let afterCursor: string | null = null;
   for (;;) {
     const { data, error } = await readPage(afterCursor);
     if (error) throw new Error(error.message);
     if (data === null) throw new Error(`${label}: risposta non valida.`);
     if (data.length === 0) return rows;
-    let previous: string | null = afterCursor;
+    let pageCursor: string | null = null;
     for (const row of data) {
       const cursor = cursorOf(row);
-      if (!cursor || (previous !== null && cursor <= previous)) {
+      if (!cursor || seenCursors.has(cursor)) {
         throw new Error(`${label}: lettura incompleta.`);
       }
-      previous = cursor;
+      seenCursors.add(cursor);
+      pageCursor = cursor;
       rows.push(row);
     }
-    if (previous === null || previous === afterCursor) {
+    if (pageCursor === null || pageCursor === afterCursor) {
       throw new Error(`${label}: lettura incompleta.`);
     }
-    afterCursor = previous;
+    afterCursor = pageCursor;
   }
 }
 
@@ -338,15 +343,14 @@ router.get('/messages', async (_req, res) => {
       (row) => textField(row, 'key'),
     );
     // ON CONFLICT (key) richiede l'univocità di key: `.gt` non esclude un duplicato.
-    // La collation non è nel repository. Una sequenza PostgreSQL valida può interrompere la lettura.
-    // La scheda Standard mostra l'ordine ricevuto. Qui è l'ordine di key.
-    // Il fallback Supabase ordina label in PostgreSQL. Uniformarli richiede di cambiare
-    // quel fallback, fuori da questo file. Non si simula la collation.
+    // L'ordine restituito è quello di PostgreSQL su key. Il fallback Supabase ordina label.
+    // Uniformarli richiede di cambiare quel fallback, fuori da questo file.
 
     console.log(`[Bootstrap-Messages] Inviati: ${data.length} messaggi`);
     res.json({ success: true, data });
-  } catch {
-    unavailable(res, '[Bootstrap-Messages] Errore', 'Messaggi non disponibili.');
+  } catch (error: unknown) {
+    const detail = error instanceof Error ? error.message : 'errore non classificato';
+    unavailable(res, '[Bootstrap-Messages] Errore', 'Messaggi non disponibili.', detail);
   }
 });
 

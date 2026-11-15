@@ -12,6 +12,7 @@ import {
   isCollaborationEngineEnabled,
   isSharedResourceKindEnabled,
 } from '@/services/collaboration/workspaceEngineConfigService';
+import type { ModalPropsBag } from '@/types/modalProps';
 
 export interface CollaborationShareTarget {
   kind: SharedResourceKind;
@@ -19,14 +20,31 @@ export interface CollaborationShareTarget {
   resourceTitle: string;
 }
 
+/** Props della superficie corrente da ripristinare alla chiusura del share (senza annidare collaborationShare). */
+function surfaceReturnProps(modalProps: ModalPropsBag): ModalPropsBag {
+  const { returnTo, returnProps, ...surfaceProps } = modalProps;
+  if (typeof returnTo === 'string' && returnTo !== 'collaborationShare') {
+    return { ...surfaceProps, returnTo, returnProps };
+  }
+  return surfaceProps;
+}
+
 export function useOpenCollaborationShare() {
-  const { openModal } = useModal();
+  const { openModal, activeModal, modalProps } = useModal();
   const { user } = useUser();
 
   return useCallback(
     (target: CollaborationShareTarget) => {
+      const resumeSurface =
+        activeModal && activeModal !== 'collaborationShare'
+          ? {
+              returnTo: activeModal,
+              returnProps: surfaceReturnProps(modalProps),
+            }
+          : {};
+
       if (isGuestUser(user)) {
-        requestCollaborationAuth(openModal, 'share', target);
+        requestCollaborationAuth(openModal, 'share', { ...target, ...resumeSurface });
         return;
       }
 
@@ -34,7 +52,7 @@ export function useOpenCollaborationShare() {
         openModal('setUsername', {
           mandatory: true,
           returnTo: COLLABORATION_RETURN_TO,
-          returnProps: target,
+          returnProps: { ...target, ...resumeSurface },
         });
         return;
       }
@@ -43,8 +61,8 @@ export function useOpenCollaborationShare() {
         return;
       }
 
-      openModal('collaborationShare', target);
+      openModal('collaborationShare', { ...target, ...resumeSurface });
     },
-    [openModal, user],
+    [openModal, user, activeModal, modalProps],
   );
 }

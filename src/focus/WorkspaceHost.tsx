@@ -35,11 +35,40 @@ const MySpaceMinimalShell = React.lazy(() =>
 
 /**
  * Mounts workspace focus panels (NOT classic modals) based on active modal key.
+ *
+ * Se un overlay (es. collaborationShare) apre con `returnTo` verso un workspace,
+ * il pannello resta montato sotto il modale così scroll/selezione non si perdono.
  */
 export const WorkspaceHost: React.FC = () => {
   const { activeModal, modalProps, closeModal } = useModal();
   const { user } = useUser();
-  const workspaceId = resolveWorkspaceId(activeModal);
+  const directWorkspaceId = resolveWorkspaceId(activeModal);
+
+  let resumedWorkspaceId: ReturnType<typeof resolveWorkspaceId> = null;
+  let resumedWorkspaceProps = modalProps.returnProps ?? {};
+  if (!directWorkspaceId) {
+    if (typeof modalProps.returnTo === 'string') {
+      const fromReturnTo = resolveWorkspaceId(modalProps.returnTo);
+      if (fromReturnTo) {
+        resumedWorkspaceId = fromReturnTo;
+        resumedWorkspaceProps = modalProps.returnProps ?? {};
+      }
+    }
+    if (
+      !resumedWorkspaceId &&
+      modalProps.returnProps &&
+      typeof modalProps.returnProps.returnTo === 'string'
+    ) {
+      const fromNestedReturnTo = resolveWorkspaceId(modalProps.returnProps.returnTo);
+      if (fromNestedReturnTo) {
+        resumedWorkspaceId = fromNestedReturnTo;
+        resumedWorkspaceProps = modalProps.returnProps.returnProps ?? modalProps.returnProps;
+      }
+    }
+  }
+
+  const workspaceId = directWorkspaceId ?? resumedWorkspaceId;
+  const workspaceProps = directWorkspaceId ? modalProps : resumedWorkspaceProps;
 
   useWorkspaceSessionEnd(workspaceId, closeModal);
 
@@ -56,10 +85,10 @@ export const WorkspaceHost: React.FC = () => {
       return (
         <Suspense fallback={null}>
           <SuitcaseFloatingPanel
-            itineraryId={modalProps?.itineraryId || null}
-            cityType={modalProps?.cityType}
-            suitcaseId={modalProps?.suitcaseId}
-            initialAction={modalProps?.initialAction}
+            itineraryId={workspaceProps.itineraryId || null}
+            cityType={workspaceProps.cityType}
+            suitcaseId={workspaceProps.suitcaseId}
+            initialAction={workspaceProps.initialAction}
           />
         </Suspense>
       );

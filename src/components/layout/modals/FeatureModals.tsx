@@ -435,7 +435,13 @@ export const FeatureModals = (props: FeatureModalsProps) => {
           (modalProps.kind && modalProps.resourceId)) && (
           <CollaborationShareModal
             isOpen={true}
-            onClose={closeModal}
+            onClose={() => {
+              if (typeof modalProps.returnTo === 'string' && modalProps.returnTo) {
+                openModal(modalProps.returnTo, modalProps.returnProps);
+                return;
+              }
+              closeModal();
+            }}
             user={user}
             entryMode={modalProps.entryMode}
             kind={modalProps.kind}

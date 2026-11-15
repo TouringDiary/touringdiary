@@ -14,7 +14,11 @@ import { useSponsorFormLogic } from '../../hooks/features/useSponsorFormLogic';
 import { useSystemMessage } from '../../hooks/useSystemMessage';
 import type { User as UserType } from '../../types/index';
 import { SponsorForm } from './sponsor/SponsorForm';
-import { resolveSponsorableGroup, SponsorPricingSelector } from './sponsor/SponsorPricingSelector';
+import {
+  resolveSponsorableGroup,
+  type SponsorPricingSelection,
+  SponsorPricingSelector,
+} from './sponsor/SponsorPricingSelector';
 import { SponsorSuccess } from './sponsor/SponsorSuccess';
 import { SponsorTypeSelector } from './sponsor/SponsorTypeSelector';
 
@@ -62,7 +66,8 @@ export const SponsorModal = ({
     setPrivacyAccepted,
     setCoverImage,
     setErrorMsg,
-    setSelectedPlan,
+    setSelectedPricing,
+    selectedPricing,
     handleTypeChange,
     handleSubmit,
     resetForm,
@@ -85,10 +90,10 @@ export const SponsorModal = ({
   );
 
   const handlePricingSelection = useCallback(
-    (id: string | null) => {
-      setSelectedPlan(id);
+    (selection: SponsorPricingSelection | null) => {
+      setSelectedPricing(selection);
     },
-    [setSelectedPlan],
+    [setSelectedPricing],
   );
 
   useGlobalModalEscape(isOpen, onClose);
@@ -108,13 +113,33 @@ export const SponsorModal = ({
     const focusFrame = requestAnimationFrame(() => {
       dialog?.focus();
     });
+    const isFocusTrapCandidate = (element: HTMLElement): boolean => {
+      if (element.tabIndex < 0) return false;
+      if (element.hasAttribute('disabled') || element.getAttribute('aria-disabled') === 'true') {
+        return false;
+      }
+      // Esclude nodi in sottoalberi hidden/aria-hidden (non i controlli sr-only).
+      let node: HTMLElement | null = element;
+      while (node && node !== dialog) {
+        if (node.hasAttribute('hidden') || node.getAttribute('aria-hidden') === 'true') {
+          return false;
+        }
+        const style = window.getComputedStyle(node);
+        if (style.display === 'none' || style.visibility === 'hidden') {
+          return false;
+        }
+        node = node.parentElement;
+      }
+      return true;
+    };
+
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Tab' || !dialog) return;
       const focusable = Array.from(
         dialog.querySelectorAll<HTMLElement>(
           'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
         ),
-      ).filter((element) => element.tabIndex >= 0);
+      ).filter(isFocusTrapCandidate);
       if (focusable.length === 0) {
         event.preventDefault();
         dialog.focus();
@@ -252,6 +277,7 @@ export const SponsorModal = ({
                 privacyAccepted={privacyAccepted}
                 setPrivacyAccepted={setPrivacyAccepted}
                 handleMagicRewrite={handleMagicRewrite}
+                pricingSummary={selectedPricing}
               />
             </div>
           </div>

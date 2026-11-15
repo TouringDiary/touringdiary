@@ -1,11 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useModal } from '@/context/ModalContext';
-import {
-  enableOptionalSystemCategory,
-  materializeCategorySetupForWrite,
-} from '@/domain/packing/categorySetup';
-import { CATEGORY_ID_MAP, normalizeCategoryName } from '@/domain/packing/packingCategories';
-import { useSuitcaseDocumentSave } from '@/hooks/save/useSuitcaseDocumentSave';
 import { useUndoStack } from '@/hooks/useUndoStack';
 import {
   buildAffiliateLink,
@@ -13,16 +7,9 @@ import {
   getPartnerById,
   resolveBestPartner,
 } from '@/services/partnerIntegrationService';
-import { buildMissingStandardSeedItems } from '@/services/suitcase/packingSeedService';
 import type { PartnerIntegrations } from '@/types/partners';
-import { SUITCASE_MODIFIED_TOAST } from '@/types/toast';
-import {
-  deleteGuestSuitcase,
-  hasDraftWorkspaceInStorage,
-  isDraftWorkspaceId,
-} from '@/utils/guestSuitcaseHelper';
+import { isDraftWorkspaceId } from '@/utils/guestSuitcaseHelper';
 import { isTdTemplate } from '@/utils/suitcaseDomain';
-import { normalizeItemName } from '@/utils/tagDerivation';
 import { getSuitcaseItemProgress } from '../../suitcase/SuitcaseUtils';
 import { checkDuplicateItem } from '../utils/duplicateCheck';
 import { useSuitcaseActions } from './useSuitcaseActions';
@@ -31,6 +18,8 @@ import { useSuitcaseEditorLogic } from './useSuitcaseEditorLogic';
 import { useSuitcaseHiddenCategories } from './useSuitcaseHiddenCategories';
 import { useSuitcaseItemActions } from './useSuitcaseItemActions';
 import { type SeedItemsLocallyFn, useSuitcasePanelData } from './useSuitcasePanelData';
+import { type SuitcasePanelExitBindings, useSuitcasePanelExit } from './useSuitcasePanelExit';
+import { useSuitcaseSuggestionActions } from './useSuitcaseSuggestionActions';
 import { useSuitcaseUndo } from './useSuitcaseUndo';
 
 interface UseSuitcasePanelCompositionOptions {
@@ -53,8 +42,12 @@ export function useSuitcasePanelComposition({
   onOverlayModalOpenChange,
 }: UseSuitcasePanelCompositionOptions) {
   const seedItemsLocallyRef = useRef<SeedItemsLocallyFn | null>(null);
+  const onBoundDiaryCleared = useCallback(() => {
+    requestClose();
+  }, [requestClose]);
   const data = useSuitcasePanelData(propItineraryId, cityType, suitcaseId, {
     seedItemsLocallyRef,
+    onBoundDiaryCleared,
   });
   const { openModal } = useModal();
 
@@ -76,31 +69,47 @@ export function useSuitcasePanelComposition({
   const { activeTabId, setSelectedItemName, viewMode } = data.panelState;
 
   const isGuestUser = !data.currentUser;
+  const activeDocumentIdRef = useRef(activeTabId);
+  const newSuitcaseIdRef = useRef(data.panelState.newSuitcaseId);
+  useLayoutEffect(() => {
+    activeDocumentIdRef.current = activeTabId;
+    newSuitcaseIdRef.current = data.panelState.newSuitcaseId;
+  }, [activeTabId, data.panelState.newSuitcaseId]);
 
-  const suitcaseDocumentSave = useSuitcaseDocumentSave({
-    activeSuitcase: data.activeSuitcase,
-    isGuest: isGuestUser,
-    userId: data.currentUser?.id ?? null,
-    onDocumentSaved: (sc) => {
-      data.handleUpdateSuitcaseLocal(sc.id, sc);
-      if (!isDraftWorkspaceId(sc.id)) {
-        deleteGuestSuitcase();
-      }
-      // Non rifare fetch: sovrascriverebbe mutazioni locali non ancora nel baseline.
-    },
-    onSaveAsNavigate: (newId) => {
-      resetStack();
-      data.panelState.setActiveTabId(newId);
-      data.panelState.setViewMode('editor');
-      void data.fetchUserSuitcases();
-    },
-    enabled: viewMode === 'editor' && !!data.activeSuitcase && !isTdTemplate(data.activeSuitcase),
+  const exitBindingsRef = useRef<SuitcasePanelExitBindings>({
+    actions: null,
+    associationLinkModalOpen: false,
+  });
+  const readActiveDocumentId = useCallback(() => activeDocumentIdRef.current, []);
+  const readNewSuitcaseId = useCallback(() => newSuitcaseIdRef.current, []);
+  const readExitBindings = useCallback(() => exitBindingsRef.current, []);
+  const {
+    suitcaseDocumentSave,
+    requestCloseGuarded,
+    handleCancelUnsavedChanges,
+    handleDiscardAndExit,
+    handleBackToSelector,
+    handleSaveOnly,
+  } = useSuitcasePanelExit({
+    data,
+    readActiveDocumentId,
+    readNewSuitcaseId,
+    resetStack,
+    hasPersistentUndo,
+    requestClose,
+    registerCloseAttempt,
+    readExitBindings,
   });
 
+  // Lo stack e la selezione appartengono al documento aperto. Si azzerano solo
+  // quando activeTabId cambia, dopo il commit: mai durante il render.
+  const [undoScopeTabId, setUndoScopeTabId] = useState(activeTabId);
   useEffect(() => {
+    if (undoScopeTabId === activeTabId) return;
+    setUndoScopeTabId(activeTabId);
     resetStack();
     setSelectedItemName(null);
-  }, [activeTabId, resetStack, setSelectedItemName]);
+  }, [activeTabId, undoScopeTabId, resetStack, setSelectedItemName]);
 
   const hiddenCategories = useSuitcaseHiddenCategories({
     activeSuitcase: data.activeSuitcase,
@@ -128,6 +137,8 @@ export function useSuitcasePanelComposition({
     isExecuting,
     beginExecution,
     endExecution,
+    isWriteInProgress: () =>
+      suitcaseDocumentSave.isSaving() || suitcaseDocumentSave.getPhase() === 'saving',
     viewMode,
     ...data.mutations,
     getActiveSuitcase: () => data.activeSuitcase ?? undefined,
@@ -136,6 +147,13 @@ export function useSuitcasePanelComposition({
     activeSuitcaseId: activeTabId,
     onShowToast: data.showToast,
     onStateSync: data.handleStateSync,
+    localDocumentEdits:
+      viewMode === 'editor' &&
+      !!data.activeSuitcase &&
+      !isGuestUser &&
+      !isTdTemplate(data.activeSuitcase) &&
+      !isDraftWorkspaceId(data.activeSuitcase.id),
+    applyLocalSuitcasePatch: data.handleUpdateSuitcaseLocal,
     onCheckDuplicate: (id, name, cat, scId, isUndo) =>
       checkDuplicateItem(
         id,
@@ -181,45 +199,17 @@ export function useSuitcasePanelComposition({
     onDocumentDirty: suitcaseDocumentSave.notifyLocalMutation,
     onSuitcaseLocalUpdate: data.handleUpdateSuitcaseLocal,
   });
-
-  const usesLocalDocumentSeed =
-    viewMode === 'editor' &&
-    !!data.activeSuitcase &&
-    !isGuestUser &&
-    !isTdTemplate(data.activeSuitcase) &&
-    !isDraftWorkspaceId(data.activeSuitcase.id);
-
-  seedItemsLocallyRef.current = usesLocalDocumentSeed
-    ? async (candidates, context) => {
-        if (!data.activeSuitcase) return 0;
-        for (const candidate of candidates) {
-          await itemActions.handleAddItemConfirmed(
-            data.activeSuitcase.id,
-            candidate.name,
-            candidate.category,
-            {
-              is_ai_suggestion: true,
-              ai_suggestion_context: context ?? null,
-              suggested_at: new Date().toISOString(),
-            },
-          );
-        }
-        return candidates.length;
-      }
-    : null;
-
-  const lastAutosaveErrorToastRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (suitcaseDocumentSave.phase !== 'error' || !suitcaseDocumentSave.lastError) {
-      if (suitcaseDocumentSave.phase !== 'error') {
-        lastAutosaveErrorToastRef.current = null;
-      }
-      return;
-    }
-    if (lastAutosaveErrorToastRef.current === suitcaseDocumentSave.lastError) return;
-    lastAutosaveErrorToastRef.current = suitcaseDocumentSave.lastError;
-    data.showToast('Salvataggio non riuscito', suitcaseDocumentSave.lastError, 'destructive');
-  }, [data.showToast, suitcaseDocumentSave.lastError, suitcaseDocumentSave.phase]);
+  const { handleAcceptAiSuggestion, handleRejectAiSuggestion, handleActivateOptionalCategory } =
+    useSuitcaseSuggestionActions({
+      data,
+      itemActions,
+      isGuestUser,
+      viewMode,
+      readActiveDocumentId,
+      seedItemsLocallyRef,
+      activateOptionalCategory:
+        hiddenCategories.enhancedHiddenCategoriesLogic.activateOptionalCategory,
+    });
 
   const editorLogic = useSuitcaseEditorLogic({
     activeSuitcase: data.activeSuitcase ?? null,
@@ -230,93 +220,30 @@ export function useSuitcasePanelComposition({
     showToast: data.showToast,
     pushAction,
   });
-
-  const resolveActiveSuitcase = useCallback(() => {
-    const id = data.panelState.activeTabId;
-    if (!id) return undefined;
-    return (
-      data.userSuitcasesRef.current.find((suitcase) => suitcase.id === id) ??
-      data.globalTemplates.find((template) => template.id === id)
-    );
-  }, [data.globalTemplates, data.panelState.activeTabId, data.userSuitcasesRef]);
-
-  /** Handler unico per accettazione suggerimenti AI (review modal, desktop/mobile/tablet). */
-  const handleAcceptAiSuggestion = useCallback(
-    async (name: string, category: string) => {
-      const suitcase = resolveActiveSuitcase();
-      if (!suitcase) return;
-
-      const existing = suitcase.suitcase_items?.find(
-        (item) =>
-          normalizeItemName(item.name) === normalizeItemName(name) &&
-          !!item.is_ai_suggestion &&
-          !item.accepted_from_ai,
-      );
-
-      if (existing) {
-        await itemActions.handleUpdateItemConfirmed(
-          existing.id,
-          { is_ai_suggestion: false, accepted_from_ai: true },
-          existing,
-        );
-      } else {
-        await itemActions.handleAddItemConfirmed(suitcase.id, name, category, {
-          accepted_from_ai: true,
-          is_ai_suggestion: false,
-        });
+  const panelMountedRef = useRef(true);
+  const loginFrameRef = useRef<number | null>(null);
+  useEffect(() => {
+    panelMountedRef.current = true;
+    return () => {
+      panelMountedRef.current = false;
+      if (loginFrameRef.current != null) {
+        cancelAnimationFrame(loginFrameRef.current);
+        loginFrameRef.current = null;
       }
+    };
+  }, []);
 
-      data.setAiSuggestions((prev) =>
-        prev.map((s) => (s.name === name ? { ...s, status: 'accepted' as const } : s)),
-      );
-    },
-    [data.setAiSuggestions, itemActions, resolveActiveSuitcase],
-  );
-
-  const handleRejectAiSuggestion = useCallback(
-    async (name: string, category: string) => {
-      const suitcase = resolveActiveSuitcase();
-      if (!suitcase) return;
-
-      await data.mutations.rejectItem(suitcase.id, { name, category });
-      await data.fetchBlacklist({ force: true });
-      data.setAiSuggestions((prev) =>
-        prev.map((s) => (s.name === name ? { ...s, status: 'rejected' as const } : s)),
-      );
-    },
-    [data.fetchBlacklist, data.mutations, data.setAiSuggestions, resolveActiveSuitcase],
-  );
-
-  const handleActivateOptionalCategory = useCallback(
-    async (categoryId: string) => {
-      const suitcase = data.activeSuitcase;
-      if (!suitcase) return;
-
-      const { setup } = materializeCategorySetupForWrite(suitcase);
-      const nextSetup = enableOptionalSystemCategory(setup, categoryId);
-      hiddenCategories.enhancedHiddenCategoriesLogic.activateOptionalCategory(categoryId);
-
-      const categoryName = Object.entries(CATEGORY_ID_MAP).find(([, id]) => id === categoryId)?.[0];
-      const seedItems = await buildMissingStandardSeedItems(suitcase, nextSetup);
-      const toAdd = seedItems.filter(
-        (item) => !categoryName || normalizeCategoryName(item.category) === categoryName,
-      );
-
-      for (const item of toAdd) {
-        await itemActions.handleAddItemConfirmed(suitcase.id, item.name, item.category);
-      }
-    },
-    [data.activeSuitcase, hiddenCategories.enhancedHiddenCategoriesLogic, itemActions],
-  );
-
-  const handleLogin = () => {
-    requestAnimationFrame(() => {
+  const handleLogin = useCallback(() => {
+    if (loginFrameRef.current != null) cancelAnimationFrame(loginFrameRef.current);
+    loginFrameRef.current = requestAnimationFrame(() => {
+      loginFrameRef.current = null;
+      if (!panelMountedRef.current) return;
       openModal('auth', {
         returnTo: 'packingList',
         returnProps: { itineraryId: propItineraryId },
       });
     });
-  };
+  }, [openModal, propItineraryId]);
 
   const associationFlow = useSuitcaseAssociationFlow({
     itinerary: data.itinerary,
@@ -335,105 +262,32 @@ export function useSuitcasePanelComposition({
     showToast: data.showToast,
     onLoginRequired: handleLogin,
   });
-
-  // Chiusura unificata (X / ESC / Indietro): se ci sono modifiche non salvate apre il dialogo
-  // unico "Modifiche non salvate" (Salva / Annulla le modifiche / Continua a modificare),
-  // altrimenti chiude direttamente. Sostituisce il vecchio flusso "Metti in pausa".
-  const requestCloseGuarded = useCallback(() => {
-    const m = data.modalState;
-    // Un solo punto di verità per "c'è già un modale che intercetta la chiusura": finché uno di
-    // questi è aperto la X/ESC/Indietro li chiude per primi e non deve avviare il flusso di uscita.
-    // Aggiungendo nuovi modal in futuro basta estenderne l'elenco qui.
-    const hasBlockingModalOpen =
-      m.showUnsavedChangesModal ||
-      m.showAssociationModal ||
-      m.showDraftOverwriteModal ||
-      m.showCategorySetupModal ||
-      m.showRecommendedSuitcaseModal ||
-      m.suitcaseToDelete !== null ||
-      m.suitcaseToUnlink !== null ||
-      m.itemToDelete !== null ||
-      m.categoryToDelete !== null ||
-      m.showBlacklistModal ||
-      associationFlow.linkModalOpen;
-
-    if (hasBlockingModalOpen) return;
-
-    const activeId = data.panelState.activeTabId;
-    const inEditor = data.panelState.viewMode === 'editor' && activeId !== null;
-    const isDraft = activeId ? isDraftWorkspaceId(activeId) : false;
-    const savePhase = suitcaseDocumentSave.phase;
-    // Consideriamo "modifiche non salvate" solo bozza/dirty/error: sono gli stati in cui esiste
-    // davvero lavoro non persistito da proteggere alla chiusura. La fase `saving` è volutamente
-    // esclusa perché un salvataggio è già in corso ed è gestito dal flusso di salvataggio
-    // (al suo completamento la fase diventa idle o error, e in error rientriamo nel guard).
-    const hasUnsavedChanges =
-      inEditor &&
-      (isDraft || hasDraftWorkspaceInStorage() || savePhase === 'dirty' || savePhase === 'error');
-
-    if (!hasUnsavedChanges) {
-      requestClose();
-      return;
-    }
-
-    m.setShowUnsavedChangesModal(true);
-  }, [
-    associationFlow.linkModalOpen,
-    data.modalState,
-    data.panelState.activeTabId,
-    data.panelState.viewMode,
-    requestClose,
-    suitcaseDocumentSave.phase,
-  ]);
-
-  useEffect(() => {
-    registerCloseAttempt?.(requestCloseGuarded);
-  }, [registerCloseAttempt, requestCloseGuarded]);
-
+  const categorySetupModalOpen = data.modalState.showCategorySetupModal;
+  const recommendedSuitcaseModalOpen = data.modalState.showRecommendedSuitcaseModal;
   useLayoutEffect(() => {
-    const m = data.modalState;
-    onOverlayModalOpenChange?.(m.showCategorySetupModal || m.showRecommendedSuitcaseModal);
-  }, [
-    data.modalState.showCategorySetupModal,
-    data.modalState.showRecommendedSuitcaseModal,
-    onOverlayModalOpenChange,
-  ]);
-
-  // "Continua a modificare": chiude solo il dialogo, resta nell'editor.
-  const handleCancelUnsavedChanges = useCallback(() => {
-    data.modalState.setShowUnsavedChangesModal(false);
-  }, [data.modalState]);
-
-  // "Annulla le modifiche": nessuna pausa. Se è una bozza locale viene abbandonata, così le
-  // modifiche sono davvero scartate e non riproposte alla riapertura; poi chiude il pannello.
-  const handleDiscardAndExit = useCallback(() => {
-    data.modalState.setShowUnsavedChangesModal(false);
-    const activeId = data.panelState.activeTabId;
-    if (activeId && isDraftWorkspaceId(activeId)) {
-      deleteGuestSuitcase();
-      data.panelState.clearNewSuitcaseSession();
-    } else if (hasDraftWorkspaceInStorage()) {
-      deleteGuestSuitcase();
-    }
-    requestClose();
-  }, [data.modalState, data.panelState, requestClose]);
-
+    onOverlayModalOpenChange?.(categorySetupModalOpen || recommendedSuitcaseModalOpen);
+  }, [categorySetupModalOpen, recommendedSuitcaseModalOpen, onOverlayModalOpenChange]);
   const handleConfirmAssociateSaved = useCallback(async () => {
     const suitcaseId = data.modalState.suitcaseToAssociate;
     if (!suitcaseId) return;
 
-    await associationFlow.requestAssociation(suitcaseId, {
-      successNavigation: 'selector',
-      successToast: {
-        message: 'Valigia associata al diario',
-        description: 'La valigia è stata spostata nella sezione Diario.',
-      },
-      onBeforeLinkModal: () => data.modalState.setSuitcaseToAssociate(null),
-      onSuccess: () => {
-        data.modalState.setSuitcaseToAssociate(null);
-        data.panelState.setSourceTab('trip');
-      },
-    });
+    try {
+      await associationFlow.requestAssociation(suitcaseId, {
+        successNavigation: 'selector',
+        successToast: {
+          message: 'Valigia associata al diario',
+          description: 'La valigia è stata spostata nella sezione Diario.',
+        },
+        onBeforeLinkModal: () => data.modalState.setSuitcaseToAssociate(null),
+        onSuccess: () => {
+          data.modalState.setSuitcaseToAssociate(null);
+          data.panelState.setSourceTab('trip');
+        },
+      });
+    } catch (error: unknown) {
+      console.error('[useSuitcasePanelComposition] Associazione valigia salvata:', error);
+      throw error;
+    }
   }, [associationFlow, data.modalState, data.panelState]);
 
   const actions = useSuitcaseActions({
@@ -441,7 +295,6 @@ export function useSuitcasePanelComposition({
     ...data.panelState,
     ...data.modalState,
     ...data.mutations,
-    linkedSuitcaseIds: data.linkedSuitcaseIds ?? [],
     requestClose: requestCloseGuarded,
     handleLinkExisting: associationFlow.handleLinkExisting,
     onDocumentDirty:
@@ -455,59 +308,42 @@ export function useSuitcasePanelComposition({
   // L'intento iniziale è uno stato "da consumare": una volta eseguito viene azzerato, così l'effect
   // non si rieseguirà anche se gli handler cambiano identità o se isLoadingUser oscilla.
   const { handleCreateNew, handleCreateTemplate } = actions;
-  const [pendingInitialAction, setPendingInitialAction] = useState(initialAction ?? null);
-  // Risincronizza l'intento da consumare quando cambia `initialAction` (es. riapertura del modal
-  // senza smontaggio del componente). La semantica "consume once" resta invariata: dopo il consumo
-  // pendingInitialAction torna null e questo effect riarma solo a un nuovo cambio di initialAction.
+  const lastConsumedInitialActionRef = useRef<typeof initialAction>(undefined);
   useEffect(() => {
-    setPendingInitialAction(initialAction ?? null);
+    if (!initialAction) {
+      lastConsumedInitialActionRef.current = undefined;
+    }
   }, [initialAction]);
   useEffect(() => {
-    if (!pendingInitialAction || data.isLoadingUser) return;
-    setPendingInitialAction(null);
-    if (pendingInitialAction === 'create-suitcase') {
-      void handleCreateNew();
-    } else if (pendingInitialAction === 'create-template') {
-      void handleCreateTemplate();
-    }
-  }, [pendingInitialAction, data.isLoadingUser, handleCreateNew, handleCreateTemplate]);
-
-  const handleBackToSelector = useCallback(async () => {
-    const isExistingPersisted =
-      activeTabId && !isDraftWorkspaceId(activeTabId) && !data.panelState.isNewSuitcaseSession;
-
-    await suitcaseDocumentSave.awaitInFlight();
-
-    // La conferma "salvato" deve riflettere lo stato REALE del SaveController:
-    // - 'synced'  → l'autosalvataggio ha persistito davvero → toast di successo;
-    // - 'error'   → il salvataggio è fallito → toast di errore esplicito (mai un falso successo);
-    // - 'dirty'/'saving' → operazione non ancora conclusa → nessun annuncio definitivo.
-    if (isExistingPersisted && hasPersistentUndo) {
-      const phase = suitcaseDocumentSave.getPhase();
-      if (phase === 'synced') {
-        data.showToast(
-          SUITCASE_MODIFIED_TOAST.message,
-          SUITCASE_MODIFIED_TOAST.description,
-          'success',
-        );
-      } else if (phase === 'error') {
-        data.showToast(
-          'Salvataggio non riuscito',
-          suitcaseDocumentSave.lastError || 'Le ultime modifiche non sono state salvate. Riprova.',
-          'destructive',
-        );
+    if (!initialAction || data.isLoadingUser) return;
+    if (lastConsumedInitialActionRef.current === initialAction) return;
+    lastConsumedInitialActionRef.current = initialAction;
+    const run =
+      initialAction === 'create-suitcase'
+        ? handleCreateNew
+        : initialAction === 'create-template'
+          ? handleCreateTemplate
+          : null;
+    if (!run) return;
+    const attemptedAction = initialAction;
+    void run().catch((error: unknown) => {
+      console.error('[useSuitcasePanelComposition] Creazione iniziale non riuscita:', error);
+      if (!panelMountedRef.current || lastConsumedInitialActionRef.current !== attemptedAction) {
+        return;
       }
-    }
-
-    actions.handleBackToSelector();
-  }, [
-    actions,
-    activeTabId,
-    data.panelState.isNewSuitcaseSession,
-    data.showToast,
-    hasPersistentUndo,
-    suitcaseDocumentSave,
-  ]);
+      data.showToast(
+        'Creazione non riuscita',
+        'Non è stato possibile completare la creazione. Non è stata avviata una seconda volta.',
+        'destructive',
+      );
+    });
+  }, [initialAction, data.isLoadingUser, data.showToast, handleCreateNew, handleCreateTemplate]);
+  useLayoutEffect(() => {
+    exitBindingsRef.current = {
+      actions,
+      associationLinkModalOpen: associationFlow.linkModalOpen,
+    };
+  }, [actions, associationFlow.linkModalOpen]);
 
   const isDataReady = !data.isLoadingUser && data.linkedSuitcaseIds !== null;
   const showLoadingShell = !isDataReady && data.panelState.viewMode === 'selector';
@@ -515,57 +351,25 @@ export function useSuitcasePanelComposition({
   const handleConfirmAssociation = async () => {
     if (!data.panelState.newSuitcaseId || !data.itineraryId || !data.currentUser) return;
     if (actions.isTemplateDraftSession) return;
-    await associationFlow.requestAssociation(data.panelState.newSuitcaseId, {
-      successNavigation: 'selector',
-      closeAssociationModal: true,
-    });
-  };
-
-  const handleSaveOnly = async () => {
-    if (!data.panelState.newSuitcaseId || !data.currentUser) return;
-    const wasDraft = isDraftWorkspaceId(data.panelState.newSuitcaseId);
-    const isTemplateDraft = actions.isTemplateDraftSession;
+    const originDocumentId = readActiveDocumentId();
+    const originSessionId = readNewSuitcaseId();
     try {
-      if (wasDraft) {
-        const persisted = await data.mutations.persistGuestSuitcase(data.currentUser.id, null);
-        if (!persisted) {
-          throw new Error(
-            isTemplateDraft
-              ? 'Impossibile salvare il template.'
-              : 'Impossibile salvare la valigia.',
-          );
-        }
+      await associationFlow.requestAssociation(data.panelState.newSuitcaseId, {
+        successNavigation: 'selector',
+        closeAssociationModal: true,
+      });
+    } catch (error: unknown) {
+      console.error('[useSuitcasePanelComposition] Conferma associazione:', error);
+      if (readActiveDocumentId() !== originDocumentId || readNewSuitcaseId() !== originSessionId) {
+        return;
       }
-      await data.fetchUserSuitcases();
-      data.panelState.clearNewSuitcaseSession();
-      data.modalState.setShowAssociationModal(false);
-      data.panelState.setViewMode('selector');
-      data.panelState.setActiveTabId(null);
       data.showToast(
-        isTemplateDraft
-          ? 'Template salvato'
-          : wasDraft
-            ? 'Valigia salvata'
-            : SUITCASE_MODIFIED_TOAST.message,
-        isTemplateDraft
-          ? 'È ora disponibile nel tab Template.'
-          : wasDraft
-            ? 'È ora disponibile tra le tue valigie personali.'
-            : SUITCASE_MODIFIED_TOAST.description,
-        'success',
-      );
-    } catch (e) {
-      console.error('Error saving suitcase:', e);
-      data.showToast(
-        'Salvataggio non riuscito',
-        isTemplateDraft
-          ? 'Non è stato possibile salvare il template. Riprova.'
-          : 'Non è stato possibile salvare la valigia. Riprova.',
+        'Associazione non riuscita',
+        'Non è stato possibile associare la valigia. Riprova.',
         'destructive',
       );
     }
   };
-
   const partnerIntegrations = useMemo<PartnerIntegrations>(
     () => ({ partners: data.configs.partner_integrations ?? {} }),
     [data.configs.partner_integrations],
@@ -623,8 +427,8 @@ export function useSuitcasePanelComposition({
     panelInsetStyle,
     performUndo,
     performRedo,
-    canUndo: canUndo && suitcaseDocumentSave.phase !== 'saving',
-    canRedo: canRedo && suitcaseDocumentSave.phase !== 'saving',
+    canUndo: canUndo && suitcaseDocumentSave.phase !== 'saving' && !suitcaseDocumentSave.isSaving(),
+    canRedo: canRedo && suitcaseDocumentSave.phase !== 'saving' && !suitcaseDocumentSave.isSaving(),
     suitcaseDocumentSave,
     handleBackToSelector,
     handleDiscardAndExit,

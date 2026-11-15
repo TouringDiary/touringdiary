@@ -2,6 +2,7 @@ import type React from 'react';
 import { useState } from 'react';
 import { aiGateway } from '@/services/ai/aiGateway';
 import { resolvePlatformUserBody } from '@/services/platformControl/resolvePlatformUserMessage';
+import type { SponsorPricingSelection } from '../../components/modals/sponsor/SponsorPricingSelector';
 import { PLAN_TYPES, type PlanType } from '../../constants/planTypes';
 import {
   PLATFORM_FEATURE_FLAG_KEYS,
@@ -70,7 +71,9 @@ export const useSponsorFormLogic = ({
   const [step, setStep] = useState<'form' | 'success'>('form');
   const [activeType, setActiveType] = useState<PlanType>(initialType);
 
-  const [selectedPlan, setSelectedPlan] = useState<string | null>(null);
+  /** Unica selezione listino: id + dati riepilogo (piano, durata, prezzo). */
+  const [selectedPricing, setSelectedPricing] = useState<SponsorPricingSelection | null>(null);
+  const selectedPlan = selectedPricing?.pricingVersionId ?? null;
 
   const [formData, setFormData] = useState<SponsorFormData>({
     companyName: user?.companyName || '',
@@ -104,7 +107,7 @@ export const useSponsorFormLogic = ({
 
   const handleTypeChange = (type: PlanType) => {
     setActiveType(type);
-    setSelectedPlan(null); // Resetta la selezione del piano quando il tipo cambia
+    setSelectedPricing(null); // Resetta la selezione del piano quando il tipo cambia
   };
 
   const handleMagicRewrite = async () => {
@@ -312,6 +315,7 @@ export const useSponsorFormLogic = ({
     step,
     activeType,
     selectedPlan,
+    selectedPricing,
     formData,
     isSubmitting,
     errorMsg,
@@ -325,7 +329,7 @@ export const useSponsorFormLogic = ({
     setPrivacyAccepted,
     setCoverImage,
     setErrorMsg,
-    setSelectedPlan,
+    setSelectedPricing,
 
     handleTypeChange,
     handleSubmit,

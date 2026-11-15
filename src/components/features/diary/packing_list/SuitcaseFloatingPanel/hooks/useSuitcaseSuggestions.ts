@@ -5,6 +5,10 @@ import {
   type SystemCategoryName,
 } from '@/domain/packing/packingCategories';
 import {
+  assertUserSuitcasesReady,
+  type UserSuitcasesRead,
+} from '@/hooks/suitcase/useUserSuitcases';
+import {
   type AiCandidate,
   type GetAiCandidatesOptions,
   getAiCandidates,
@@ -174,7 +178,7 @@ interface SuggestionsProps {
   globalTemplates: Suitcase[] | null;
   activeSuitcase: Suitcase | undefined | null;
   itinerary: Itinerary | null;
-  fetchUserSuitcases: () => void;
+  fetchUserSuitcases: () => Promise<UserSuitcasesRead>;
   setSaveStatus: (s: string | null) => void;
   showToast: (message: string, description?: string, variant?: ToastVariant) => void;
   seedItemsLocallyRef?: MutableRefObject<SeedItemsLocallyFn | null>;
@@ -328,7 +332,7 @@ export const useSuitcaseSuggestions = ({
           if (!isSessionCurrent()) return;
 
           if (count > 0) {
-            await fetchUserSuitcases();
+            assertUserSuitcasesReady(await fetchUserSuitcases());
             if (!isSessionCurrent()) return;
           }
         }

@@ -11,18 +11,41 @@ export const fetchLinkedSuitcaseIdsAsync = async (itineraryId: string): Promise<
     .eq('itinerary_id', itineraryId);
 
   if (error) throw error;
-  return (data?.map((d) => d.suitcase_id) || []) as string[];
+  return (data ?? []).flatMap((row) => (row.suitcase_id ? [row.suitcase_id] : []));
 };
 
+/** Diari collegati a una valigia. L'elenco vuoto è una lettura riuscita; l'errore viene rilanciato. */
+export const fetchDiaryIdsLinkedToSuitcaseAsync = async (suitcaseId: string): Promise<string[]> => {
+  const { data, error } = await supabase
+    .from('itinerary_suitcases')
+    .select('itinerary_id')
+    .eq('suitcase_id', suitcaseId);
+
+  if (error) throw error;
+  return [...new Set((data ?? []).flatMap((row) => (row.itinerary_id ? [row.itinerary_id] : [])))];
+};
+
+export type SuitcaseTripLinkResult =
+  | { status: 'diary_linked' }
+  | { status: 'diary_and_viaggio_linked'; viaggioId: string }
+  | {
+      status: 'viaggio_link_failed';
+      phase: 'viaggio_lookup' | 'viaggio_write';
+      viaggioId: string | null;
+      error: unknown;
+    };
+
 /**
- * Collega una valigia ad un itinerario.
- * Dual-write STEP-3: se il Diario ha viaggio_id, collega anche a viaggio_suitcases.
+ * Collega una valigia a un Diario e, se il Diario ha un viaggio_id, anche al Viaggio.
+ * La prima scrittura resta un upsert idempotente e, se fallisce, rilancia l'errore:
+ * i chiamanti esterni trattano la Promise risolta come collegamento riuscito.
+ * Non annulla il Diario se la seconda associazione fallisce: quel caso è un esito restituito.
  */
 export const linkSuitcaseToTripAsync = async (
   itineraryId: string,
   suitcaseId: string,
   userId?: string | null,
-): Promise<void> => {
+): Promise<SuitcaseTripLinkResult> => {
   const { error } = await supabase.from('itinerary_suitcases').upsert(
     {
       itinerary_id: itineraryId,
@@ -34,26 +57,36 @@ export const linkSuitcaseToTripAsync = async (
 
   if (error) throw error;
 
-  let viaggioIdForLog: string | null = null;
-  try {
-    const { data: diary } = await supabase
-      .from('itineraries')
-      .select('viaggio_id')
-      .eq('id', itineraryId)
-      .maybeSingle();
-    viaggioIdForLog = diary?.viaggio_id ?? null;
-    if (viaggioIdForLog) {
-      await linkSuitcaseToViaggio(viaggioIdForLog, suitcaseId, userId);
-    }
-  } catch (e) {
-    console.warn('[suitcaseLinkingService] dual-write viaggio_suitcases non riuscito', {
-      operation: 'linkSuitcaseToViaggio',
-      itineraryId,
-      suitcaseId,
-      viaggioId: viaggioIdForLog,
-      error: e,
-    });
+  const { data: diary, error: diaryError } = await supabase
+    .from('itineraries')
+    .select('viaggio_id')
+    .eq('id', itineraryId)
+    .maybeSingle();
+
+  if (diaryError) {
+    return {
+      status: 'viaggio_link_failed',
+      phase: 'viaggio_lookup',
+      viaggioId: null,
+      error: diaryError,
+    };
   }
+
+  const viaggioId = diary?.viaggio_id ?? null;
+  if (!viaggioId) return { status: 'diary_linked' };
+
+  try {
+    await linkSuitcaseToViaggio(viaggioId, suitcaseId, userId);
+  } catch (error: unknown) {
+    return {
+      status: 'viaggio_link_failed',
+      phase: 'viaggio_write',
+      viaggioId,
+      error,
+    };
+  }
+
+  return { status: 'diary_and_viaggio_linked', viaggioId };
 };
 
 /**

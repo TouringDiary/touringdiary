@@ -69,11 +69,11 @@ Il processo di importazione è diviso in fasi atomiche per garantire la qualità
 | Problema | Verifica Tecnica | Risoluzione |
 | :--- | :--- | :--- |
 | **Credito Duplicato** | Stato transazione in `credit_transactions` è già `completed`. | Nessuna azione. Il webhook di TouringDiary è idempotente (Riga 55 `stripe-webhook`). |
-| **Credito Scaduto** | Campo `expires_at` in `user_ai_credits` è passato. | La RPC `consume_ai_credits` filtra automaticamente i record scaduti. Non è necessario intervento manuale. |
-| **RPC Consume Fallita** | Errore `DAILY_LIMIT_EXCEEDED` o `INSUFFICIENT_FUNDS`. | Verificare `soft_daily_limit` in `pricing_versions` o il saldo in `user_ai_credits`. |
+| **Credito Scaduto** | Campo `expires_at` in `user_ai_credits` è passato (fonte diversa da `referral`). | La RPC `consume_ai_credits` (firma a quattro argomenti) include i crediti `referral` con `expires_at IS NULL` e filtra le altre fonti scadute. Non è necessario intervento manuale. |
+| **RPC Consume Fallita** | Motivi tipici nel corpo vigente: `CREDITS_EXHAUSTED`, `FORBIDDEN`, `INVALID_MODEL_TYPE`, `EMERGENCY_STOP`, `AI_DISABLED`, `GUEST_ID_REQUIRED`. | Verificare saldo `user_ai_credits`, piano/abbonamento, flag `ai_enabled` / `ai_emergency_stop`, e che il client/edge invii `p_guest_id` (anche `null`) sulla firma a quattro argomenti. Il client può mappare `CREDITS_EXHAUSTED` in `RATE_LIMIT`. Le stringhe storiche `DAILY_LIMIT_EXCEEDED` / `INSUFFICIENT_FUNDS` **non** compaiono nel corpo SQL vigente. |
 | **Webhook Signature Error** | Log Edge Function: "Missing stripe signature". | Verificare che `STRIPE_WEBHOOK_SECRET` sia correttamente impostato nei segreti Supabase. |
 | **Subscription Orfana** | `subscriptions.pricing_version_id` è NULL. | Fallback manuale: Collegare l'utente a una versione valida tramite `activatePricingVersion`. |
-| **Sponsor Inattivo** | Mancanza del record in `sponsors` nonostante pagamento. | Rieseguire `activate_sponsor_with_resource` tramite ID richiesta originale. |
+| **Sponsor Inattivo** | Mancanza del record in `sponsors` nonostante pagamento. | Usare il flusso di attivazione vigente (`sponsorActivationService` / RPC post–DL-017). Non rieseguire `activate_sponsor_with_resource` come procedura ordinaria: è legacy rispetto al gateway attuale. |
 | **Duplicati in Staging** | Presenza di più POI con stesso `osm_id`. | Avviare `deduplicateStagingData` dal pannello `ImportDashboard.tsx`. |
 | **Mismatch Limiti AI** | Differenza tra saldo UI e saldo reale. | `subscriptionService` aggrega i log reali. Se c'è discrepanza, verificare eventuali log orfani in `ai_global_usage`. |
 
@@ -99,7 +99,7 @@ Dettaglio architetturale: `28_COLLABORATION_WORKSPACE_SYSTEM.md`.
 
 **Percorso UI:** Admin Panel → **Utenti & Ruoli**
 
-**SSOT ruoli piattaforma:** `profiles.role` (`UserRole` in `src/types/users.ts`); matrice permessi `ROLE_PERMISSIONS` in `userService.ts`.
+**SSOT ruoli piattaforma:** `profiles.role` (`UserRole` in `src/types/users.ts`). I permessi della matrice, dal requisito C, stanno in `role_permission_defaults` e `user_permission_overrides` (`supabase/migrations/20261017120000_role_permissions_and_overrides.sql`, non ancora applicata). `ADM-USR-VIEW`, `ADM-USR-FULL`, `ADM-CNT-MOD` e `ADM-LYT-EDIT` valgono solo per `admin_all` e `admin_limited`: un override non li accende su `user` o `business`. Li scrive solo `admin_all`, e solo su un ruolo amministrativo. `ROLE_PERMISSIONS` in `userService.ts` non è più la copia salvata dal pannello.
 
 | Ruolo | Uso |
 |-------|-----|

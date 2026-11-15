@@ -16,6 +16,23 @@ type SaveJob = {
   options: SaveRequestOptions;
   shouldEnableAutosaveAfter: boolean;
   waiters: Array<(id: string | null) => void>;
+  settled: boolean;
+  /** Documento per cui il job è stato richiesto. Non segue un cambio successivo. */
+  documentId: string | null;
+  /**
+   * Generazione interna delle bozze senza id persistito.
+   * Non è un identificativo di dominio e non viene scritto nel documento.
+   */
+  draftSession: number;
+  /** Stato di prima persistenza catturato all’accodamento, non riletto a esecuzione. */
+  neverSavedAtEnqueue: boolean;
+};
+
+const readPersistedId = (result: PersistResult): string | null => {
+  if (typeof result !== 'object' || result === null) return null;
+  const id = result.id;
+  if (typeof id !== 'string' || id.length === 0) return null;
+  return id;
 };
 
 export interface UseDocumentSaveControllerOptions<TSnapshot> {
@@ -69,10 +86,22 @@ export function useDocumentSaveController<TSnapshot>({
 
   const baselineRef = useRef<TSnapshot | null>(null);
   const phaseRef = useRef<DocumentSavePhase>('never_saved');
+  const mountedRef = useRef(true);
+  const draftSessionRef = useRef(0);
+  const observedDocumentIdRef = useRef<string | null | undefined>(undefined);
+  const publishPhase = useCallback((next: DocumentSavePhase) => {
+    phaseRef.current = next;
+    if (!mountedRef.current) return;
+    setPhase(next);
+  }, []);
   const queueRef = useRef<SaveJob[]>([]);
   const pumpPromiseRef = useRef<Promise<void> | null>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dirtySinceRef = useRef<number | null>(null);
+  /** Id per cui una persistenza è già riuscita in questa sessione del controller. */
+  const confirmedDocumentIdsRef = useRef<ReadonlySet<string>>(new Set());
+  /** Save As la cui risposta non distingue un rifiuto certo da una copia già creata. */
+  const uncertainSaveAsRef = useRef(new Set<string>());
 
   const getSnapshotRef = useRef(getSnapshot);
   const isNeverSavedRef = useRef(isNeverSaved);
@@ -99,9 +128,6 @@ export function useDocumentSaveController<TSnapshot>({
   useEffect(() => {
     getDocumentIdRef.current = getDocumentId;
   }, [getDocumentId]);
-  useEffect(() => {
-    phaseRef.current = phase;
-  }, [phase]);
 
   // Autosave solo dopo il primo salvataggio riuscito (documento persistito), e solo
   // se il controller è abilitato. Allinea il flag alla possibilità runtime reale.
@@ -118,11 +144,14 @@ export function useDocumentSaveController<TSnapshot>({
 
   const computePhaseFromSnapshot = useCallback((): DocumentSavePhase => {
     const snapshot = getSnapshotRef.current();
+    const currentDocumentId = getDocumentIdRef.current();
+    const writeConfirmed =
+      currentDocumentId !== null && confirmedDocumentIdsRef.current.has(currentDocumentId);
     if (baselineRef.current === null) {
-      return isNeverSavedRef.current() ? 'never_saved' : 'dirty';
+      return isNeverSavedRef.current() && !writeConfirmed ? 'never_saved' : 'dirty';
     }
     if (snapshotsEqual(snapshot, baselineRef.current)) {
-      return isNeverSavedRef.current() ? 'never_saved' : 'synced';
+      return isNeverSavedRef.current() && !writeConfirmed ? 'never_saved' : 'synced';
     }
     return 'dirty';
   }, []);
@@ -134,7 +163,7 @@ export function useDocumentSaveController<TSnapshot>({
       const next = computePhaseFromSnapshot();
       if (next === 'dirty') {
         if (dirtySinceRef.current === null) dirtySinceRef.current = Date.now();
-        setPhase('dirty');
+        publishPhase('dirty');
         setLastError(null);
         return;
       }
@@ -147,21 +176,31 @@ export function useDocumentSaveController<TSnapshot>({
       // protegge comunque da salvataggi no-op.
       if (forceExplicit && !isNeverSavedRef.current()) {
         if (dirtySinceRef.current === null) dirtySinceRef.current = Date.now();
-        setPhase('dirty');
+        publishPhase('dirty');
         setLastError(null);
       }
     },
-    [computePhaseFromSnapshot, enabled],
+    [computePhaseFromSnapshot, enabled, publishPhase],
   );
 
   const setBaseline = useCallback(
     (snapshot: TSnapshot) => {
+      const documentId = getDocumentIdRef.current();
+      const observed = observedDocumentIdRef.current;
+      if (
+        observed !== undefined &&
+        observed !== documentId &&
+        (documentId === null || observed === null)
+      ) {
+        draftSessionRef.current += 1;
+      }
+      observedDocumentIdRef.current = documentId;
       baselineRef.current = snapshot;
       dirtySinceRef.current = null;
-      setLastError(null);
-      setPhase(computePhaseFromSnapshot());
+      if (mountedRef.current) setLastError(null);
+      publishPhase(computePhaseFromSnapshot());
     },
-    [computePhaseFromSnapshot],
+    [computePhaseFromSnapshot, publishPhase],
   );
 
   const seedLastSavedAt = useCallback((at: number) => {
@@ -177,57 +216,159 @@ export function useDocumentSaveController<TSnapshot>({
   }, [setBaseline]);
 
   const resolveWaiters = useCallback((job: SaveJob, id: string | null) => {
+    if (job.settled) return;
+    job.settled = true;
     for (const waiter of job.waiters) {
-      waiter(id);
+      try {
+        waiter(id);
+      } catch (waiterError: unknown) {
+        console.error('[useDocumentSaveController] Waiter del salvataggio:', waiterError);
+      }
     }
   }, []);
 
+  const rememberAutosavePreference = useCallback(
+    (value: boolean): boolean => {
+      const stored = setStorageItem(autosavePreferenceKey, value);
+      if (!stored) {
+        console.error(
+          '[useDocumentSaveController] La preferenza di salvataggio automatico non è stata memorizzata.',
+        );
+        return false;
+      }
+      if (mountedRef.current) setAutosaveEnabledState(value);
+      return true;
+    },
+    [autosavePreferenceKey],
+  );
+
   const executeJob = useCallback(
     async (job: SaveJob) => {
+      const jobMatchesCurrent = (candidate: SaveJob) => {
+        const documentId = getDocumentIdRef.current();
+        return (
+          candidate.documentId === documentId &&
+          (documentId !== null || candidate.draftSession === draftSessionRef.current)
+        );
+      };
+      const releaseSavingIfIdle = () => {
+        if (phaseRef.current !== 'saving') return;
+        const documentId = getDocumentIdRef.current();
+        const currentQueued = queueRef.current.some(
+          (queued) =>
+            queued.documentId === documentId &&
+            (documentId !== null || queued.draftSession === draftSessionRef.current),
+        );
+        if (!currentQueued) publishPhase(computePhaseFromSnapshot());
+      };
+      const documentStillCurrent = () => jobMatchesCurrent(job);
       try {
-        // Snapshot preso all'avvio della write (dopo eventuale attesa in coda): latest-wins.
+        if (!documentStillCurrent()) {
+          resolveWaiters(job, null);
+          releaseSavingIfIdle();
+          return;
+        }
+        // Snapshot all'avvio della write, solo se il documento del job è ancora attivo.
         const snapshot = getSnapshotRef.current();
 
         if (!job.options.force && !job.options.asCopy) {
           if (isNeverSavedRef.current() || (canPersistRef.current && !canPersistRef.current())) {
             // runSave aveva già messo `saving`; ripristina la fase dallo snapshot corrente.
-            setPhase(computePhaseFromSnapshot());
+            publishPhase(computePhaseFromSnapshot());
             resolveWaiters(job, null);
             return;
           }
           if (baselineRef.current !== null && snapshotsEqual(snapshot, baselineRef.current)) {
-            setPhase(isNeverSavedRef.current() ? 'never_saved' : 'synced');
-            resolveWaiters(job, getDocumentIdRef.current());
+            dirtySinceRef.current = null;
+            publishPhase(computePhaseFromSnapshot());
+            resolveWaiters(job, job.documentId);
             return;
           }
         }
 
-        setPhase('saving');
-        setLastError(null);
+        const saveAsKey = `${job.documentId ?? ''}\0${job.draftSession}`;
+        if (job.options.asCopy && uncertainSaveAsRef.current.has(saveAsKey)) {
+          if (documentStillCurrent()) {
+            if (mountedRef.current) {
+              setLastError(
+                'La copia precedente ha un esito non verificabile. Non è stata creata un’altra copia.',
+              );
+            }
+            publishPhase('error');
+          } else {
+            releaseSavingIfIdle();
+          }
+          resolveWaiters(job, null);
+          return;
+        }
+
+        publishPhase('saving');
+        if (mountedRef.current) setLastError(null);
 
         const result = await persistRef.current(snapshot, {
           name: job.options.name,
           asCopy: job.options.asCopy,
-          documentId: getDocumentIdRef.current(),
+          documentId: job.documentId,
         });
+        const persistedId = readPersistedId(result);
+        const stillCurrent = documentStillCurrent();
+        if (!persistedId) {
+          if (stillCurrent) {
+            if (mountedRef.current) setLastError('Salvataggio non riuscito');
+            publishPhase('error');
+          } else {
+            releaseSavingIfIdle();
+          }
+          resolveWaiters(job, null);
+          return;
+        }
 
-        baselineRef.current = snapshot;
-        setLastSavedAt(Date.now());
+        const ordinaryPersistedSave =
+          !job.options.asCopy && !job.neverSavedAtEnqueue && job.documentId !== null;
+        if (ordinaryPersistedSave && persistedId !== job.documentId) {
+          if (stillCurrent) {
+            if (mountedRef.current) setLastError('Salvataggio non riuscito');
+            publishPhase('error');
+          } else {
+            releaseSavingIfIdle();
+          }
+          resolveWaiters(job, null);
+          return;
+        }
+
+        if (job.options.asCopy) {
+          resolveWaiters(job, persistedId);
+          if (stillCurrent) publishPhase(computePhaseFromSnapshot());
+          else releaseSavingIfIdle();
+          return;
+        }
+
+        if (!stillCurrent) {
+          resolveWaiters(job, persistedId);
+          releaseSavingIfIdle();
+          return;
+        }
+
+        const confirmedIds = new Set(confirmedDocumentIdsRef.current);
+        confirmedIds.add(persistedId);
+        confirmedDocumentIdsRef.current = confirmedIds;
 
         if (job.shouldEnableAutosaveAfter) {
-          setAutosaveEnabledState(true);
-          setStorageItem(autosavePreferenceKey, true);
+          rememberAutosavePreference(true);
         }
+
+        baselineRef.current = snapshot;
+        if (mountedRef.current) setLastSavedAt(Date.now());
 
         const currentAfterSave = getSnapshotRef.current();
         if (!snapshotsEqual(currentAfterSave, snapshot)) {
           dirtySinceRef.current = Date.now();
-          setPhase('dirty');
+          publishPhase('dirty');
         } else {
           dirtySinceRef.current = null;
-          setPhase(isNeverSavedRef.current() ? 'never_saved' : 'synced');
+          publishPhase('synced');
         }
-        resolveWaiters(job, result.id);
+        resolveWaiters(job, persistedId);
 
         if (onPersistedRef.current) {
           try {
@@ -240,13 +381,21 @@ export function useDocumentSaveController<TSnapshot>({
           }
         }
       } catch (error) {
+        if (job.options.asCopy) {
+          uncertainSaveAsRef.current.add(`${job.documentId ?? ''}\0${job.draftSession}`);
+        }
+        if (!documentStillCurrent()) {
+          resolveWaiters(job, null);
+          releaseSavingIfIdle();
+          return;
+        }
         const message = error instanceof Error ? error.message : 'Salvataggio non riuscito';
-        setLastError(message);
-        setPhase('error');
+        if (mountedRef.current) setLastError(message);
+        publishPhase('error');
         resolveWaiters(job, null);
       }
     },
-    [autosavePreferenceKey, computePhaseFromSnapshot, resolveWaiters],
+    [computePhaseFromSnapshot, publishPhase, rememberAutosavePreference, resolveWaiters],
   );
 
   const pumpQueue = useCallback(() => {
@@ -259,30 +408,67 @@ export function useDocumentSaveController<TSnapshot>({
         try {
           await executeJob(job);
         } catch (pumpErr) {
-          console.error('[useDocumentSaveController] executeJob threw unhandled exception:', pumpErr);
+          console.error(
+            '[useDocumentSaveController] executeJob threw unhandled exception:',
+            pumpErr,
+          );
+          resolveWaiters(job, null);
         }
       }
     })();
 
     pumpPromiseRef.current = pump;
-    void pump.finally(() => {
-      if (pumpPromiseRef.current === pump) {
-        pumpPromiseRef.current = null;
-      }
-      // Nuovi job possono essere arrivati tra l'uscita del while e il clear del pump.
-      if (queueRef.current.length > 0) {
-        pumpQueue();
-      }
-    });
-  }, [executeJob]);
+    void pump
+      .finally(() => {
+        try {
+          if (pumpPromiseRef.current === pump) {
+            pumpPromiseRef.current = null;
+          }
+          // Nuovi job possono essere arrivati tra l'uscita del while e il clear del pump.
+          if (queueRef.current.length > 0) {
+            pumpQueue();
+          }
+        } catch (finalizeError: unknown) {
+          console.error('[useDocumentSaveController] Chiusura della coda:', finalizeError);
+          if (pumpPromiseRef.current === pump) {
+            pumpPromiseRef.current = null;
+          }
+        }
+      })
+      .catch((pumpError: unknown) => {
+        console.error('[useDocumentSaveController] Coda di salvataggio rifiutata:', pumpError);
+      });
+  }, [executeJob, resolveWaiters]);
 
   const enqueueJob = useCallback(
-    (job: Omit<SaveJob, 'waiters'>): Promise<string | null> => {
+    (
+      job: Omit<
+        SaveJob,
+        'waiters' | 'settled' | 'documentId' | 'draftSession' | 'neverSavedAtEnqueue'
+      >,
+    ): Promise<string | null> => {
       return new Promise<string | null>((resolve) => {
         const queue = queueRef.current;
         const last = queue[queue.length - 1];
-        // Coalesce solo save "normali" (non saveAs): l'ultimo snapshot vince quando la write parte.
-        if (last && !last.options.asCopy && !job.options.asCopy) {
+        const documentId = getDocumentIdRef.current();
+        const observed = observedDocumentIdRef.current;
+        if (observed === undefined) {
+          observedDocumentIdRef.current = documentId;
+        } else if (observed !== documentId) {
+          if (documentId === null || observed === null) draftSessionRef.current += 1;
+          observedDocumentIdRef.current = documentId;
+        }
+        const draftSession = draftSessionRef.current;
+        const neverSavedAtEnqueue = isNeverSavedRef.current();
+        const sameUnsavedSession = documentId !== null || last?.draftSession === draftSession;
+        // Coalesce solo save normali dello stesso documento: l'ultimo snapshot vince all'avvio.
+        if (
+          last &&
+          !last.options.asCopy &&
+          !job.options.asCopy &&
+          last.documentId === documentId &&
+          sameUnsavedSession
+        ) {
           last.options = {
             force: !!(last.options.force || job.options.force),
             name: job.options.name ?? last.options.name,
@@ -296,6 +482,10 @@ export function useDocumentSaveController<TSnapshot>({
             options: job.options,
             shouldEnableAutosaveAfter: job.shouldEnableAutosaveAfter,
             waiters: [resolve],
+            settled: false,
+            documentId,
+            draftSession,
+            neverSavedAtEnqueue,
           });
         }
         pumpQueue();
@@ -327,12 +517,13 @@ export function useDocumentSaveController<TSnapshot>({
         snapshotsEqual(snapshot, baselineRef.current) &&
         !options?.asCopy
       ) {
-        setPhase(isNeverSavedRef.current() ? 'never_saved' : 'synced');
+        dirtySinceRef.current = null;
+        publishPhase(computePhaseFromSnapshot());
         return getDocumentIdRef.current();
       }
 
       clearDebounce();
-      setPhase('saving');
+      publishPhase('saving');
       setLastError(null);
 
       // Nuovo diario: al primo salvataggio manuale attiva Auto-save (ON). I diari già esistenti non passano da qui.
@@ -348,7 +539,7 @@ export function useDocumentSaveController<TSnapshot>({
         shouldEnableAutosaveAfter,
       });
     },
-    [clearDebounce, enqueueJob, isGuest],
+    [clearDebounce, computePhaseFromSnapshot, enqueueJob, isGuest, publishPhase],
   );
 
   const flush = useCallback(() => runSave({ force: true }), [runSave]);
@@ -384,24 +575,33 @@ export function useDocumentSaveController<TSnapshot>({
 
   const setAutosaveEnabled = useCallback(
     (value: boolean) => {
-      setAutosaveEnabledState(value);
-      setStorageItem(autosavePreferenceKey, value);
+      rememberAutosavePreference(value);
     },
-    [autosavePreferenceKey],
+    [rememberAutosavePreference],
   );
 
-  // Recompute dirty when enabled toggles
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Dopo il commit, allinea la fase allo snapshot solo se ref e stato React
+  // descrivono ancora la stessa fase. Un publishPhase più recente (scrittura
+  // conclusa o modifica arrivata durante il salvataggio) non viene sovrascritto
+  // dalla fase chiusa in questo render. Il dirty esplicito senza differenze
+  // reali torna synced; le modifiche residue restano dirty.
   useEffect(() => {
     if (!enabled) return;
+    if (phase === 'saving' || phase === 'error') return;
+    if (phaseRef.current === 'saving' || phaseRef.current === 'error') return;
+    if (phaseRef.current !== phase) return;
     const next = computePhaseFromSnapshot();
-    if (
-      phaseRef.current !== 'saving' &&
-      phaseRef.current !== 'error' &&
-      next !== phaseRef.current
-    ) {
-      setPhase(next);
+    if (next !== phaseRef.current) {
+      publishPhase(next);
     }
-  }, [computePhaseFromSnapshot, enabled, phase]);
+  }, [computePhaseFromSnapshot, enabled, phase, publishPhase]);
 
   // Debounced autosave
   useEffect(() => {

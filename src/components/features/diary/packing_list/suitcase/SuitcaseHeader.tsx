@@ -15,7 +15,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import type React from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { DocumentSaveStatus } from '@/components/save/DocumentSaveStatus';
 import { SaveMenuPopover } from '@/components/save/SaveMenuPopover';
 import { CloseButton } from '@/components/ui/controls/CloseButton';
@@ -39,16 +39,18 @@ import { TemplateCategoryIcon } from './SuitcaseUtils';
  * griglia 2×2 risulta perfettamente regolare e coerente con il resto dei pulsanti.
  */
 const MOBILE_ACTION_BTN_CLASS =
-  'inline-flex items-center justify-center w-10 h-10 shrink-0 rounded-xl border border-white/10 bg-slate-800/50 text-slate-300 hover:bg-white/10 hover:text-white transition-all shadow-lg disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-slate-800/50 disabled:hover:text-slate-300';
+  'inline-flex items-center justify-center w-11 h-11 shrink-0 rounded-xl border border-white/10 bg-slate-800/50 text-slate-300 hover:bg-white/10 hover:text-white transition-all shadow-lg disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-slate-800/50 disabled:hover:text-slate-300';
+
+export type ItineraryLinkStatus = 'linked' | 'unlinked' | 'unverified';
 
 interface SuitcaseHeaderProps {
   viewMode: SuitcasePanelViewMode;
   activeSuitcase: Suitcase | null;
   isEditingTitle: boolean;
   tempTitle: string;
-  titleInputRef: React.RefObject<HTMLInputElement | null>;
+  titleInputRef: React.RefObject<HTMLInputElement>;
   saveStatus: string | null;
-  isLinkedToItinerary: boolean;
+  itineraryLinkStatus: ItineraryLinkStatus;
   isDiaryAssociable?: boolean;
   isAssociable?: boolean;
   onEditTitle: () => void;
@@ -107,7 +109,7 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
   tempTitle,
   titleInputRef,
   saveStatus,
-  isLinkedToItinerary,
+  itineraryLinkStatus,
   isDiaryAssociable = true,
   isAssociable = true,
   onEditTitle,
@@ -152,7 +154,7 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
   onUseTemplate,
   onShare,
   showShareButton = false,
-  canDeleteResource = true,
+  canDeleteResource = false,
 }) => {
   const filterSectionLabel10Style = useDynamicStyles('filter_section_title', true);
   const isDetailView = viewMode === 'editor' || viewMode === 'viewer';
@@ -170,7 +172,17 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
   const [showInfo, setShowInfo] = useState(true);
   const savedDisplayTs = lastSavedAt ?? serverSavedAt;
   const infoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [titleInputOnDesktop, setTitleInputOnDesktop] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(min-width: 768px)').matches,
+  );
+  const suppressTitleBlurSaveRef = useRef(false);
+  const blurSuppressTokenRef = useRef(0);
+  const titleInputOnDesktopRef = useRef(titleInputOnDesktop);
+  const isEditingTitleRef = useRef(isEditingTitle);
+  titleInputOnDesktopRef.current = titleInputOnDesktop;
+  isEditingTitleRef.current = isEditingTitle;
   useEffect(() => {
+    if (activeSuitcase?.id === undefined && savedDisplayTs === null) return;
     setShowInfo(true);
     if (infoTimerRef.current) clearTimeout(infoTimerRef.current);
     infoTimerRef.current = setTimeout(() => setShowInfo(false), 5000);
@@ -181,6 +193,62 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
       }
     };
   }, [activeSuitcase?.id, savedDisplayTs]);
+
+  useEffect(() => {
+    const media = window.matchMedia('(min-width: 768px)');
+    const apply = () => {
+      const next = media.matches;
+      if (next !== titleInputOnDesktopRef.current && isEditingTitleRef.current) {
+        const token = blurSuppressTokenRef.current + 1;
+        blurSuppressTokenRef.current = token;
+        suppressTitleBlurSaveRef.current = true;
+        queueMicrotask(() => {
+          if (blurSuppressTokenRef.current === token) suppressTitleBlurSaveRef.current = false;
+        });
+      }
+      setTitleInputOnDesktop(next);
+    };
+    apply();
+    media.addEventListener('change', apply);
+    return () => media.removeEventListener('change', apply);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!isEditingTitle || isReadOnlySession || activeSuitcase?.id === undefined) {
+      suppressTitleBlurSaveRef.current = false;
+      return;
+    }
+    const input = titleInputRef.current;
+    if (!input || input.getClientRects().length === 0) {
+      suppressTitleBlurSaveRef.current = false;
+      return;
+    }
+    const inputKind = input.getAttribute('data-suitcase-title-input');
+    if (titleInputOnDesktop && inputKind !== 'desktop') return;
+    if (!titleInputOnDesktop && inputKind !== 'mobile') return;
+    if (document.activeElement === input) return;
+    const token = blurSuppressTokenRef.current + 1;
+    blurSuppressTokenRef.current = token;
+    suppressTitleBlurSaveRef.current = true;
+    input.focus();
+    queueMicrotask(() => {
+      if (blurSuppressTokenRef.current === token) suppressTitleBlurSaveRef.current = false;
+    });
+  }, [
+    isEditingTitle,
+    isReadOnlySession,
+    activeSuitcase?.id,
+    titleInputOnDesktop,
+    titleInputRef.current,
+  ]);
+
+  const commitTitleOnBlur = () => {
+    if (suppressTitleBlurSaveRef.current) {
+      suppressTitleBlurSaveRef.current = false;
+      return;
+    }
+    onSaveTitle();
+  };
 
   const progressAccent = getAscentProgressColor(progressPerc);
   const isViewer = panelViewMode === 'viewer';
@@ -229,7 +297,6 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
         type="button"
         onClick={() => onSetViewMode(isViewer ? 'editor' : 'viewer')}
         className={MOBILE_ACTION_BTN_CLASS}
-        aria-pressed={!isViewer}
         aria-label={isViewer ? 'Modifica' : 'Visualizza'}
         title={isViewer ? 'Modifica' : 'Visualizza'}
       >
@@ -242,7 +309,7 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
     ) : null;
 
   return (
-    <div className="flex flex-col shrink-0 bg-slate-900/90 backdrop-blur-md border-b border-white/10 relative">
+    <div className="flex flex-col shrink-0 bg-slate-900/90 backdrop-blur-md border-b border-white/10 relative motion-reduce:[&_*]:transition-none motion-reduce:[&_*]:animate-none">
       <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center px-4 md:px-6 min-h-[3.75rem] py-1.5 md:py-0 md:h-24 w-full gap-2 md:gap-4">
         <div className="flex items-center gap-3 md:gap-4 min-w-0 justify-self-start">
           {isDetailView ? (
@@ -251,6 +318,7 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
               onClick={onBackToSelector}
               className="p-2 md:p-2.5 -ml-2 rounded-xl hover:bg-white/5 text-slate-400 hover:text-white transition-all group"
               title="Torna alla selezione"
+              aria-label="Torna alla selezione"
             >
               <ChevronLeft className="w-5 h-5 md:w-6 md:h-6 group-hover:-translate-x-0.5 transition-transform" />
             </button>
@@ -272,25 +340,31 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
                     />
                     {isEditingTitle && !isReadOnlySession ? (
                       <input
-                        ref={titleInputRef}
+                        ref={titleInputOnDesktop ? undefined : titleInputRef}
+                        data-suitcase-title-input="mobile"
                         value={tempTitle}
+                        aria-label="Nome valigia"
                         onChange={(e) => onTitleChange(e.target.value)}
-                        onBlur={onSaveTitle}
-                        onKeyDown={(e) => e.key === 'Enter' && onSaveTitle()}
+                        onBlur={commitTitleOnBlur}
+                        onKeyDown={(e) => {
+                          if (e.key !== 'Enter') return;
+                          e.preventDefault();
+                          e.currentTarget.blur();
+                        }}
                         className="flex-1 min-w-0 bg-slate-800 border border-indigo-500/50 rounded-lg px-2 py-1 text-base font-bold text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
-                        autoFocus
                       />
-                    ) : (
-                      <h2
-                        onClick={isReadOnlySession ? undefined : onEditTitle}
-                        className={`flex-1 min-w-0 text-base font-bold text-slate-50 truncate ${
-                          isReadOnlySession
-                            ? ''
-                            : 'cursor-pointer hover:text-indigo-400 transition-colors'
-                        }`}
-                      >
+                    ) : isReadOnlySession ? (
+                      <h2 className="flex-1 min-w-0 text-base font-bold text-slate-50 truncate">
                         {activeSuitcase.title}
                       </h2>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={onEditTitle}
+                        className="flex-1 min-w-0 text-base font-bold text-slate-50 truncate text-left bg-transparent border-0 p-0 cursor-pointer hover:text-indigo-400 transition-colors rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40"
+                      >
+                        {activeSuitcase.title}
+                      </button>
                     )}
 
                     {/* Rinomina/Salva su <lg sono nel menu "Azione"; qui il rename resta
@@ -328,23 +402,26 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
                         showInfo ? 'opacity-0 pointer-events-none' : 'opacity-100'
                       }`}
                       aria-hidden={showInfo}
-                      role="status"
-                      aria-label={`Avanzamento valigia: ${checkedCount} su ${totalCount}, ${progressPerc} percento`}
                     >
+                      <span className="sr-only">
+                        Avanzamento {progressPerc} percento, {checkedCount} di {totalCount}
+                      </span>
                       <span
                         className="text-xs font-black tabular-nums leading-none"
                         style={{ color: progressAccent }}
+                        aria-hidden
                       >
                         {progressPerc}%
                       </span>
-                      <div className="w-14 shrink-0">
+                      <div className="w-14 shrink-0" aria-hidden>
                         <SuitcaseAscentProgressIndicator progressPerc={progressPerc} />
                       </div>
-                      <span className="text-[11px] font-black text-white tabular-nums leading-none">
+                      <span
+                        className="text-[11px] font-black text-white tabular-nums leading-none"
+                        aria-hidden
+                      >
                         {checkedCount}
-                        <span className="text-slate-400 font-bold mx-0.5" aria-hidden>
-                          /
-                        </span>
+                        <span className="text-slate-400 font-bold mx-0.5">/</span>
                         {totalCount}
                       </span>
                     </div>
@@ -360,28 +437,32 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
                     />
                     {isEditingTitle && !isReadOnlySession ? (
                       <input
-                        ref={titleInputRef}
+                        ref={titleInputOnDesktop ? titleInputRef : undefined}
+                        data-suitcase-title-input="desktop"
                         value={tempTitle}
+                        aria-label="Nome valigia"
                         onChange={(e) => onTitleChange(e.target.value)}
-                        onBlur={onSaveTitle}
-                        onKeyDown={(e) => e.key === 'Enter' && onSaveTitle()}
+                        onBlur={commitTitleOnBlur}
+                        onKeyDown={(e) => {
+                          if (e.key !== 'Enter') return;
+                          e.preventDefault();
+                          e.currentTarget.blur();
+                        }}
                         className="bg-slate-800 border border-indigo-500/50 rounded-lg px-3 py-1 text-xl font-bold text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 w-full max-w-[400px]"
-                        autoFocus
                       />
+                    ) : isReadOnlySession ? (
+                      <h2 className="text-2xl font-bold text-slate-50 truncate flex items-center gap-2 min-w-0">
+                        {activeSuitcase.title}
+                      </h2>
                     ) : (
-                      <h2
-                        onClick={isReadOnlySession ? undefined : onEditTitle}
-                        className={`text-2xl font-bold text-slate-50 truncate flex items-center gap-2 min-w-0 ${
-                          isReadOnlySession
-                            ? ''
-                            : 'cursor-pointer hover:text-indigo-400 transition-colors'
-                        }`}
+                      <button
+                        type="button"
+                        onClick={onEditTitle}
+                        className="text-2xl font-bold text-slate-50 truncate flex items-center gap-2 min-w-0 text-left bg-transparent border-0 p-0 cursor-pointer hover:text-indigo-400 transition-colors rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40"
                       >
                         {activeSuitcase.title}
-                        {!isReadOnlySession && (
-                          <Edit2 className="w-4 h-4 text-slate-400 group-hover:text-indigo-400 transition-colors shrink-0" />
-                        )}
-                      </h2>
+                        <Edit2 className="w-4 h-4 text-slate-400 group-hover:text-indigo-400 transition-colors shrink-0" />
+                      </button>
                     )}
                     {viewMode === 'editor' &&
                       !isReadOnlySession &&
@@ -450,7 +531,7 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
           {isDetailView && activeSuitcase && viewMode === 'editor' && !isReadOnlySession && (
             <div className="hidden lg:flex items-center gap-3">
               <div className="flex items-center shrink-0">
-                {isLinkedToItinerary ? (
+                {itineraryLinkStatus === 'linked' ? (
                   <button
                     type="button"
                     onClick={onUnlink}
@@ -463,7 +544,7 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
                       Sincronizzato
                     </span>
                   </button>
-                ) : onLink && isAssociable ? (
+                ) : itineraryLinkStatus === 'unlinked' && onLink && isAssociable ? (
                   <button
                     type="button"
                     onClick={onLink}
@@ -489,6 +570,17 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
                       Collega
                     </span>
                   </button>
+                ) : itineraryLinkStatus === 'unverified' ? (
+                  <div
+                    className="flex items-center gap-2 p-2 md:px-4 md:py-2 rounded-xl bg-slate-800/50 border border-white/10"
+                    role="status"
+                    title="Il collegamento al diario non è stato verificato"
+                  >
+                    <span className="text-[10px] font-black uppercase tracking-widest text-slate-400 hidden md:inline">
+                      Collegamento non verificato
+                    </span>
+                    <span className="sr-only">Collegamento al diario non verificato</span>
+                  </div>
                 ) : onLink && !isAssociable ? (
                   <div
                     className="flex items-center gap-2 p-2 md:px-4 md:py-2 rounded-xl bg-slate-800/50 border border-white/10"
@@ -527,6 +619,7 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
                   onClick={onDelete}
                   className="flex items-center justify-center p-2.5 rounded-xl bg-slate-800/50 hover:bg-rose-500/10 text-slate-500 hover:text-rose-400 border border-white/10 hover:border-rose-500/20 transition-all shadow-lg"
                   title="Elimina valigia"
+                  aria-label="Elimina valigia"
                 >
                   <Trash2 className="w-5 h-5" />
                 </button>
@@ -540,6 +633,14 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
             activeSuitcase &&
             (viewModeMobileControl || (viewMode === 'editor' && !isReadOnlySession)) && (
               <div className="flex flex-col items-end gap-1 lg:hidden">
+                {itineraryLinkStatus === 'unverified' && viewMode === 'editor' && (
+                  <span
+                    role="status"
+                    className="max-w-[9rem] text-right text-[10px] font-black uppercase tracking-widest text-slate-400"
+                  >
+                    Collegamento non verificato
+                  </span>
+                )}
                 {viewMode === 'editor' && !isReadOnlySession && (
                   <div className="flex items-center gap-1">
                     <button
@@ -568,7 +669,7 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
                   {viewModeMobileControl}
                   {viewMode === 'editor' && !isReadOnlySession && (
                     <SuitcaseActionMenu
-                      className="w-9 h-9 inline-flex items-center justify-center"
+                      className="w-11 h-11 inline-flex items-center justify-center"
                       onRename={onEditTitle}
                       onSave={onSave}
                       onSaveAs={onSaveAs}
@@ -579,11 +680,11 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
                       isGuest={isGuest}
                       onGuestSaveAction={onGuestSaveAction}
                       onDelete={canDeleteResource ? onDelete : undefined}
-                      isLinkedToItinerary={isLinkedToItinerary}
+                      isLinkedToItinerary={itineraryLinkStatus === 'linked'}
+                      onLink={itineraryLinkStatus === 'unlinked' ? onLink : undefined}
+                      onUnlink={onUnlink}
                       isAssociable={isAssociable}
                       isDiaryAssociable={isDiaryAssociable}
-                      onLink={onLink}
-                      onUnlink={onUnlink}
                       onOpenAiModal={onOpenAiModal}
                       onOpenBlacklist={onOpenBlacklist}
                       blacklistCount={blacklistCount}
