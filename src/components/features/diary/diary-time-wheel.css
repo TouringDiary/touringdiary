@@ -1,0 +1,280 @@
+/*
+ * Geometria della rotella.
+ * Numeri: token diary_time_slot. Etichette e azioni: utility del Design System
+ * (font-sans, text-[10px], stone, amber). Superficie: stone-100, come i popover del Diario.
+ * I pulsanti Annulla/Conferma del Foundation modale (foundation_btn_*) restano fuori:
+ * sono la coppia scura w-36 della shell modale e non stanno in questo popover di carta.
+ */
+
+.diary-time-wheel {
+  --wheel-row: 30px;
+  --wheel-step: 30px;
+  box-sizing: border-box;
+  width: 220px;
+  max-width: calc(100vw - 1.25rem);
+  padding: 0;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  overscroll-behavior: contain;
+}
+
+.diary-time-wheel__frame {
+  touch-action: none;
+}
+
+.diary-time-wheel__body {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  column-gap: 0.15rem;
+  padding: 0.55rem 0.3rem 0.35rem;
+  position: relative;
+}
+
+.diary-time-wheel__body::before {
+  content: "";
+  position: absolute;
+  top: calc(0.55rem + 0.95rem + var(--wheel-step));
+  bottom: calc(0.35rem + var(--wheel-step));
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+  background-color: color-mix(in srgb, var(--color-stone-400) 85%, transparent);
+  pointer-events: none;
+}
+
+.diary-time-wheel__column {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 0;
+  touch-action: none;
+}
+
+.diary-time-wheel__label {
+  margin: 0 0 0.2rem;
+  height: 0.75rem;
+  line-height: 0.75rem;
+  text-align: center;
+}
+
+.diary-time-wheel__step {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(100% - 0.35rem);
+  height: var(--wheel-step);
+  margin: 0 auto;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--color-stone-500);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color 150ms,
+    color 150ms;
+}
+
+.diary-time-wheel__step:focus {
+  outline: none;
+}
+
+.diary-time-wheel__step:focus-visible {
+  outline: 2px solid var(--color-amber-600);
+  outline-offset: -2px;
+}
+
+@media (hover: hover) {
+  .diary-time-wheel__step:hover:not(:disabled) {
+    background-color: color-mix(in srgb, var(--color-amber-100) 85%, transparent);
+    color: var(--color-amber-700);
+  }
+}
+
+.diary-time-wheel__step:active:not(:disabled) {
+  background-color: var(--color-amber-100);
+  color: var(--color-amber-800);
+}
+
+.diary-time-wheel__step:disabled {
+  background: transparent;
+  color: var(--color-stone-400);
+  cursor: default;
+  opacity: 0.38;
+}
+
+.diary-time-wheel__icon {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+
+.diary-time-wheel__spin {
+  position: relative;
+  border-radius: 0.3rem;
+  outline: none;
+}
+
+.diary-time-wheel__spin:focus-visible {
+  outline: 2px solid var(--color-amber-600);
+  outline-offset: -2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .diary-time-wheel__spin {
+    cursor: ns-resize;
+  }
+}
+
+.diary-time-wheel__window {
+  position: relative;
+  height: calc(var(--wheel-row) * 3);
+  overflow: hidden;
+  background: linear-gradient(
+    to bottom,
+    rgba(28, 25, 23, 0.045),
+    rgba(28, 25, 23, 0) 30%,
+    rgba(255, 255, 255, 0.28) 50%,
+    rgba(28, 25, 23, 0) 70%,
+    rgba(28, 25, 23, 0.045)
+  );
+}
+
+.diary-time-wheel__window--fallback {
+  font-family: var(--font-handwriting);
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: var(--color-stone-800);
+}
+
+.diary-time-wheel__strip {
+  display: flex;
+  flex-direction: column;
+  will-change: transform;
+}
+
+.diary-time-wheel__strip--motion {
+  transition: transform 180ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.diary-time-wheel__cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--wheel-row);
+  line-height: 1;
+}
+
+.diary-time-wheel__cell--selected {
+  font-weight: 700;
+  opacity: 1;
+}
+
+.diary-time-wheel__cell--adjacent {
+  font-weight: 400;
+  opacity: 0.68;
+}
+
+.diary-time-wheel__band {
+  position: absolute;
+  top: var(--wheel-row);
+  right: 0.28rem;
+  left: 0.28rem;
+  height: var(--wheel-row);
+  border-top: 1px solid color-mix(in srgb, var(--color-amber-700) 55%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--color-amber-700) 55%, transparent);
+  border-radius: 0.12rem;
+  background-color: color-mix(in srgb, var(--color-amber-300) 16%, transparent);
+  pointer-events: none;
+}
+
+.diary-time-wheel__actions {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  width: 100%;
+  padding: 0.4rem 0.45rem 0.45rem;
+  border-top: 1px solid var(--color-stone-200);
+  touch-action: manipulation;
+}
+
+.diary-time-wheel__action {
+  box-sizing: border-box;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 32px;
+  margin: 0;
+  padding: 0 0.35rem;
+  border: 0;
+  border-radius: 0.5rem;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color 150ms,
+    color 150ms;
+}
+
+.diary-time-wheel__action--cancel {
+  background: transparent;
+  color: var(--color-stone-600);
+}
+
+@media (hover: hover) {
+  .diary-time-wheel__action--cancel:hover {
+    background: var(--color-stone-200);
+    color: var(--color-stone-800);
+  }
+}
+
+.diary-time-wheel__action--cancel:active {
+  background: var(--color-stone-300);
+  color: var(--color-stone-800);
+}
+
+.diary-time-wheel__action--confirm {
+  background: var(--color-amber-600);
+  color: var(--color-white);
+}
+
+@media (hover: hover) {
+  .diary-time-wheel__action--confirm:hover {
+    background: var(--color-amber-700);
+  }
+}
+
+.diary-time-wheel__action--confirm:active {
+  background: var(--color-amber-800);
+}
+
+@media (pointer: coarse) {
+  .diary-time-wheel {
+    --wheel-row: 36px;
+    --wheel-step: 44px;
+    width: 260px;
+  }
+
+  .diary-time-wheel__icon {
+    width: 18px;
+    height: 18px;
+  }
+
+  .diary-time-wheel__action {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .diary-time-wheel__strip--motion {
+    transition: none;
+  }
+
+  .diary-time-wheel__step,
+  .diary-time-wheel__action {
+    transition: none;
+  }
+}

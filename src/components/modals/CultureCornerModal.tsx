@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -29,6 +30,13 @@ import { CultureCornerFilters } from './CultureCornerFilters';
 import { CultureCornerPeopleRail } from './CultureCornerPeopleRail';
 import { CultureCornerTimeline } from './CultureCornerTimeline';
 import { CulturePersonDetailPanel } from './CulturePersonDetailModal';
+import {
+  beginReportRequest,
+  createReportScope,
+  decideReportLookup,
+  publishReportScope,
+  retireReportScope,
+} from './cultureCornerReportRequest';
 import { type DerivedPersonData, derivePeopleData } from './cultureCornerUtils';
 import {
   type FamousPersonOfficialPhotoTarget,
@@ -38,6 +46,8 @@ import { SuggestFamousPersonModal } from './SuggestFamousPersonModal';
 import { SuggestFamousPersonPhotoModal } from './SuggestFamousPersonPhotoModal';
 import { type CategoryOption, useCultureCornerSession } from './useCultureCornerSession';
 import { useCultureCornerTimeline } from './useCultureCornerTimeline';
+
+const REPORT_LOOKUP_ERROR = 'Non è stato possibile preparare la segnalazione della foto. Riprova.';
 
 /** Tab trap locale sul dialog (stesso pattern di AdminFamousPeopleManager / ReportAbuse). */
 function getFocusableElements(root: HTMLElement): HTMLElement[] {
@@ -199,11 +209,12 @@ export const CultureCornerModal = ({
   const [showSuggestPhotoModal, setShowSuggestPhotoModal] = useState(false);
   const [reportPhotoTarget, setReportPhotoTarget] =
     useState<FamousPersonOfficialPhotoTarget | null>(null);
+  const [reportLookupError, setReportLookupError] = useState<string | null>(null);
 
   const timelineRef = useRef<DraggableSliderHandle>(null);
   const railRef = useRef<DraggableSliderHandle>(null);
   const filterAnchorRef = useRef<HTMLButtonElement>(null);
-  const filtersPanelRef = useRef<HTMLDivElement>(null);
+  const filtersPanelRef = useRef<HTMLDivElement | null>(null);
   const mainDialogRef = useRef<HTMLDivElement>(null);
   const mainOpenerRef = useRef<HTMLElement | null>(null);
   const galleryFaceRef = useRef<HTMLDivElement>(null);
@@ -295,6 +306,19 @@ export const CultureCornerModal = ({
     syncScrollToSelection,
   });
 
+  const reportScopeRef = useRef(createReportScope());
+  useLayoutEffect(() => {
+    reportScopeRef.current = publishReportScope(reportScopeRef.current, {
+      isOpen,
+      personId: selectedPersonId,
+      cityId: city.id,
+    });
+    setReportLookupError(null);
+    return () => {
+      reportScopeRef.current = retireReportScope(reportScopeRef.current);
+    };
+  }, [isOpen, selectedPersonId, city.id]);
+
   const filteredPeople = useMemo(() => filterFamousPeople(people, filters), [people, filters]);
 
   // Align derived filtered people
@@ -321,6 +345,18 @@ export const CultureCornerModal = ({
 
   const isDetailFlippedActive = isDetailFlipped;
   const isDetailLifecycleActive = detailPersonId != null && detailPerson != null;
+  const subModalOpen =
+    showSuggestPersonModal || showSuggestPhotoModal || reportPhotoTarget !== null;
+
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+    const main = mainDialogRef.current;
+    if (main) main.inert = subModalOpen;
+    const gallery = galleryFaceRef.current;
+    if (gallery) gallery.inert = isDetailFlippedActive;
+    const detail = detailFaceRef.current;
+    if (detail) detail.inert = !isDetailFlippedActive;
+  }, [isOpen, subModalOpen, isDetailFlippedActive]);
 
   const visibleSpecificOptions = useMemo(() => {
     if (filters.masterSlugs.length === 0) return allSpecificOptions;
@@ -421,24 +457,49 @@ export const CultureCornerModal = ({
   }, [user, onOpenAuth, selectedPerson]);
 
   const openReportAbuse = useCallback(async () => {
-    if (!selectedPerson?.id || !selectedPerson.person.imageUrl?.trim()) return;
+    const person = selectedPerson;
+    const imageUrl = person?.person.imageUrl?.trim() ?? '';
+    if (!isOpen || !person?.id || imageUrl.length === 0) return;
 
-    const assignmentId = await getCurrentImageAssignmentId(
-      'city_person',
-      selectedPerson.id,
-      city.id,
-      'primary',
-    );
-    const parsedStorage = parseStorageLocationFromPublicUrl(selectedPerson.person.imageUrl);
+    const personId = person.id;
+    const personName = person.name;
+    const cityId = city.id;
+    const begun = beginReportRequest(reportScopeRef.current, { personId, cityId });
+    if (!begun.ok) return;
+    reportScopeRef.current = begun.scope;
+    setReportLookupError(null);
 
-    setReportPhotoTarget({
+    let assignmentId: string | null = null;
+    let failed = false;
+    try {
+      assignmentId = await getCurrentImageAssignmentId('city_person', personId, cityId, 'primary');
+    } catch {
+      failed = true;
+    }
+
+    const decision = decideReportLookup({
+      scope: reportScopeRef.current,
+      request: begun.request,
+      failed,
+      personId,
+      imageUrl,
       assignmentId,
-      personId: selectedPerson.id,
-      imageUrl: selectedPerson.person.imageUrl,
-      personName: selectedPerson.name,
+    });
+    if (decision.status === 'ignore') return;
+    if (decision.status === 'error') {
+      setReportLookupError(REPORT_LOOKUP_ERROR);
+      return;
+    }
+
+    const parsedStorage = parseStorageLocationFromPublicUrl(imageUrl);
+    setReportPhotoTarget({
+      assignmentId: decision.assignmentId,
+      personId,
+      imageUrl,
+      personName,
       storagePath: parsedStorage?.storagePath ?? null,
     });
-  }, [selectedPerson, city.id]);
+  }, [isOpen, selectedPerson, city.id]);
 
   useEffect(() => {
     if (!isDetailLifecycleActive) return;
@@ -449,6 +510,13 @@ export const CultureCornerModal = ({
     if (!isDetailFlippedActive) return;
     backToGalleryRef.current?.focus();
   }, [isDetailFlippedActive]);
+
+  useEffect(() => {
+    if (isOpen) return;
+    setShowSuggestPersonModal(false);
+    setShowSuggestPhotoModal(false);
+    setReportPhotoTarget(null);
+  }, [isOpen]);
 
   // Central body scroll lock manager
   useEffect(() => {
@@ -495,9 +563,6 @@ export const CultureCornerModal = ({
 
   if (!isOpen) return null;
 
-  const subModalOpen =
-    showSuggestPersonModal || showSuggestPhotoModal || reportPhotoTarget !== null;
-
   return createPortal(
     <div
       className="td-modal-overlay bg-black/90 backdrop-blur-sm animate-in fade-in !p-4"
@@ -519,7 +584,6 @@ export const CultureCornerModal = ({
         role="dialog"
         aria-modal="true"
         aria-labelledby={listTitleId}
-        inert={subModalOpen ? true : undefined}
         aria-hidden={subModalOpen ? true : undefined}
       >
         {/* HEADER */}
@@ -612,7 +676,6 @@ export const CultureCornerModal = ({
             {/* FRONT — galleria (resta montata per preservare scroll/indice) */}
             <div
               ref={galleryFaceRef}
-              inert={isDetailFlippedActive ? true : undefined}
               className={`absolute inset-0 backface-hidden overflow-y-auto overflow-x-hidden p-4 md:p-8 custom-scrollbar flex flex-col ${isDetailFlippedActive ? 'pointer-events-none' : ''}`}
               aria-hidden={isDetailFlippedActive ? true : undefined}
             >
@@ -674,6 +737,12 @@ export const CultureCornerModal = ({
                     />
                   </div>
 
+                  {reportLookupError ? (
+                    <p className="text-sm text-rose-400" role="alert">
+                      {reportLookupError}
+                    </p>
+                  ) : null}
+
                   <CultureCornerCommunity
                     onSuggestPerson={openSuggestPerson}
                     onSuggestPhoto={openSuggestPhoto}
@@ -698,7 +767,6 @@ export const CultureCornerModal = ({
             {detailPerson ? (
               <div
                 ref={detailFaceRef}
-                inert={!isDetailFlippedActive ? true : undefined}
                 className="absolute inset-0 backface-hidden rotate-y-180 overflow-hidden"
                 aria-hidden={!isDetailFlippedActive ? true : undefined}
               >

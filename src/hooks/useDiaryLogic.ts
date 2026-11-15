@@ -419,7 +419,8 @@ export const useDiaryLogic = ({
     (id: string, time: string) => {
       if (guardCollaborativeWrite()) return;
       const item = itinerary.items.find((i) => i.id === id);
-      if (item && item.timeSlotStr !== time) {
+      if (!item) return;
+      if (item.timeSlotStr !== time) {
         pushAction({
           id,
           type: 'update',
@@ -429,6 +430,8 @@ export const useDiaryLogic = ({
             previousValue: item.timeSlotStr,
           },
           label: 'Orario',
+          merge: true,
+          groupId: `time-${id}`,
         });
       }
       setItinerary((prev) => ({

@@ -1,7 +1,8 @@
 import { Loader2, MapPin, X } from 'lucide-react';
 import {
   type KeyboardEvent,
-  type RefObject,
+  type MutableRefObject,
+  type PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
   useId,
@@ -19,6 +20,15 @@ import {
 } from '@/services/ai/plannerDestinationSearch';
 import { getFullManifestAsync } from '@/services/cityService';
 import type { CitySummary } from '@/types/index';
+import {
+  beginTouchPointer,
+  canCommit,
+  comboboxFocusOwner,
+  destinationOptionEffect,
+  restoresComboboxFocus,
+  type TouchPointerTrack,
+  touchPointerEnded,
+} from './plannerOptionGesture';
 
 export interface PlannerDestinationSelection {
   name: string;
@@ -118,6 +128,8 @@ export function PlannerDestinationField({
 
   const anchorRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  /** Il focus di ripristino non deve riaprire la lista appena chiusa dalla selezione. */
+  const focusWithoutOpeningRef = useRef(false);
   /**
    * AnchoredPopover has no `id` prop and mounts the portal only after position is ready.
    * A layout-effect sync races that mount (ref still null) and never re-runs — so assign
@@ -126,7 +138,7 @@ export function PlannerDestinationField({
   const listboxPanelNodeRef = useRef<HTMLDivElement | null>(null);
   const listboxIdRef = useRef(listboxId);
   listboxIdRef.current = listboxId;
-  const listboxPanelRef = useMemo((): RefObject<HTMLDivElement | null> => {
+  const listboxPanelRef = useMemo((): MutableRefObject<HTMLDivElement | null> => {
     return {
       get current() {
         return listboxPanelNodeRef.current;
@@ -294,12 +306,20 @@ export function PlannerDestinationField({
 
   const measurePanelWidth = useCallback(() => {
     const width = anchorRef.current?.getBoundingClientRect().width;
-    if (width && Number.isFinite(width)) setPanelWidth(width);
+    if (!width || !Number.isFinite(width)) return;
+    setPanelWidth((current) => (current === width ? current : width));
   }, []);
 
   useLayoutEffect(() => {
     if (!listboxOpen) return;
+    const anchor = anchorRef.current;
+    if (!anchor) return;
     measurePanelWidth();
+    const observer = new ResizeObserver(() => {
+      measurePanelWidth();
+    });
+    observer.observe(anchor);
+    return () => observer.disconnect();
   }, [listboxOpen, measurePanelWidth]);
 
   // Keep id aligned if useId ever changes while the portaled listbox stays mounted.
@@ -308,13 +328,6 @@ export function PlannerDestinationField({
     const panel = listboxPanelNodeRef.current;
     if (panel && panel.id !== listboxId) panel.id = listboxId;
   }, [listboxOpen, listboxId]);
-
-  useEffect(() => {
-    if (!listboxOpen) return;
-    const onResize = () => measurePanelWidth();
-    window.addEventListener('resize', onResize, { passive: true });
-    return () => window.removeEventListener('resize', onResize);
-  }, [listboxOpen, measurePanelWidth]);
 
   useEffect(() => {
     if (highlightIndex >= suggestions.length) {
@@ -326,9 +339,22 @@ export function PlannerDestinationField({
 
   const commitInFlightRef = useRef(false);
 
+  const restoreComboboxInputFocus = useCallback(() => {
+    const input = inputRef.current;
+    if (!input || typeof document === 'undefined') return;
+    const owner = comboboxFocusOwner(document.activeElement, input, listboxPanelNodeRef.current, [
+      document.body,
+      document.documentElement,
+    ]);
+    if (!restoresComboboxFocus(owner)) return;
+    focusWithoutOpeningRef.current = true;
+    input.focus();
+    focusWithoutOpeningRef.current = false;
+  }, []);
+
   const commitSelection = useCallback(
     (city: CitySummary) => {
-      if (commitInFlightRef.current) return;
+      if (!canCommit(commitInFlightRef.current)) return;
       if (!isUsableManifestDestinationCity(city)) return;
       const resolved = resolveUniqueCityById(manifest, city.id);
       if (resolved.kind !== 'unique') {
@@ -339,17 +365,19 @@ export function PlannerDestinationField({
       commitInFlightRef.current = true;
       committedLabelRef.current = resolved.city.name;
       committedCityIdRef.current = resolved.city.id;
+      queryRef.current = resolved.city.name;
       isUserTypingRef.current = false;
       blockNameResolveRef.current = false;
       setQuery(resolved.city.name);
       onDestinationChange({ name: resolved.city.name, cityId: resolved.city.id });
       setIsOpen(false);
+      restoreComboboxInputFocus();
       // Allow a later re-commit after the list closes (keyboard / new search).
       queueMicrotask(() => {
         commitInFlightRef.current = false;
       });
     },
-    [manifest, onDestinationChange],
+    [manifest, onDestinationChange, restoreComboboxInputFocus],
   );
 
   const clearSelection = () => {
@@ -454,6 +482,50 @@ export function PlannerDestinationField({
     }
   };
 
+  const touchGestureRef = useRef(false);
+  const touchTrackRef = useRef<TouchPointerTrack | null>(null);
+  const endTouchTrackingRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      endTouchTrackingRef.current?.();
+    };
+  }, []);
+
+  const onOptionPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const effect = destinationOptionEffect(touchGestureRef.current, {
+      type: 'pointerdown',
+      pointerType: event.pointerType,
+    });
+    if (effect.preventDefault) event.preventDefault();
+    endTouchTrackingRef.current?.();
+    touchGestureRef.current = effect.holdBlur;
+    if (!effect.holdBlur) return;
+    const track = beginTouchPointer(event.pointerId);
+    touchTrackRef.current = track;
+    const finish = (ev: PointerEvent) => {
+      if (!touchPointerEnded(touchTrackRef.current, ev)) return;
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      endTouchTrackingRef.current = null;
+      touchTrackRef.current = null;
+      const ended = destinationOptionEffect(touchGestureRef.current, {
+        type: ev.type === 'pointercancel' ? 'pointercancel' : 'pointerup',
+      });
+      if (ended.restoreFocus && !ended.preventDefault) restoreComboboxInputFocus();
+      touchGestureRef.current = ended.holdBlur;
+    };
+    endTouchTrackingRef.current = () => {
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      endTouchTrackingRef.current = null;
+      touchTrackRef.current = null;
+      touchGestureRef.current = false;
+    };
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+  };
+
   const activeOptionId =
     listboxOpen && suggestions[highlightIndex] ? optionDomId(highlightIndex) : undefined;
 
@@ -503,10 +575,15 @@ export function PlannerDestinationField({
           aria-label="Destinazione del viaggio"
           value={query}
           onChange={(e) => onQueryChange(e.target.value)}
-          onFocus={() => setIsOpen(true)}
-          // Close listbox when focus leaves (Tab / shift-focus). Option and clear controls
-          // use mousedown preventDefault so mouse/touch commit is not interrupted by blur.
-          onBlur={dismissWithoutRestoringCommit}
+          onFocus={() => {
+            if (focusWithoutOpeningRef.current) return;
+            setIsOpen(true);
+          }}
+          onBlur={() => {
+            const effect = destinationOptionEffect(touchGestureRef.current, { type: 'blur' });
+            if (!effect.dismiss) return;
+            dismissWithoutRestoringCommit();
+          }}
           onKeyDown={onKeyDown}
           placeholder="Cerca una città (es. Napoli, Firenze...)"
           autoComplete="off"
@@ -519,9 +596,12 @@ export function PlannerDestinationField({
           {query ? (
             <button
               type="button"
-              onMouseDown={(e) => {
-                // Keep focus on the combobox so clear does not blur→refocus or toggle the popup twice.
-                e.preventDefault();
+              onMouseDown={(event) => {
+                event.preventDefault();
+              }}
+              onPointerDown={(event) => {
+                if (event.pointerType === 'touch') return;
+                event.preventDefault();
               }}
               onClick={clearSelection}
               className="bg-slate-800 hover:bg-slate-700 p-1.5 rounded-full transition-colors min-w-9 min-h-9 flex items-center justify-center"
@@ -577,20 +657,36 @@ export function PlannerDestinationField({
               aria-selected={selected}
               tabIndex={-1}
               onMouseEnter={() => setHighlightIndex(index)}
-              onMouseDown={(e) => {
-                // Preserve focus on the combobox input (ARIA pattern).
-                e.preventDefault();
+              onFocus={() => {
+                setHighlightIndex(index);
+                restoreComboboxInputFocus();
               }}
+              onMouseDown={(event) => {
+                const effect = destinationOptionEffect(touchGestureRef.current, {
+                  type: 'mousedown',
+                });
+                if (effect.preventDefault) event.preventDefault();
+                touchGestureRef.current = effect.holdBlur;
+              }}
+              onPointerDown={onOptionPointerDown}
               onClick={() => {
-                // Click covers mouse + touch; guard in commitSelection prevents double fire.
-                commitSelection(city);
+                const effect = destinationOptionEffect(touchGestureRef.current, { type: 'click' });
+                touchGestureRef.current = effect.holdBlur;
+                if (effect.select) commitSelection(city);
               }}
-              onKeyDown={(e) => {
-                // Defensive only (tabIndex=-1); primary keyboard path is the combobox input.
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  commitSelection(city);
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault();
+                  dismissWithEscape();
+                  restoreComboboxInputFocus();
+                  return;
                 }
+                const effect = destinationOptionEffect(touchGestureRef.current, {
+                  type: 'keydown',
+                  key: event.key,
+                });
+                if (effect.preventDefault) event.preventDefault();
+                if (effect.select) commitSelection(city);
               }}
               className={`w-full text-left px-4 py-3 rounded-xl transition-colors flex items-center gap-3 min-h-12 cursor-pointer ${
                 highlighted ? 'bg-indigo-600/25 text-white' : 'hover:bg-slate-800 text-slate-200'

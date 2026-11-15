@@ -1,5 +1,5 @@
 import { X } from 'lucide-react';
-import { type RefObject, useEffect, useId, useRef, useState } from 'react';
+import { type MutableRefObject, type RefObject, useEffect, useId, useRef, useState } from 'react';
 import { AnchoredPopover } from '@/components/common/AnchoredPopover';
 import type { CultureFilterState } from '@/domain/city/famousPersonFilter';
 import type { CategoryOption } from './useCultureCornerSession';
@@ -8,7 +8,7 @@ interface CultureCornerFiltersProps {
   isOpen: boolean;
   onClose: () => void;
   anchorRef: RefObject<HTMLButtonElement | null>;
-  panelRef?: RefObject<HTMLDivElement | null>;
+  panelRef?: MutableRefObject<HTMLDivElement | null>;
   filters: CultureFilterState;
   filtersActive: boolean;
   masterOptions: Array<{ slug: string; label: string; orderIndex: number }>;
@@ -92,7 +92,7 @@ export const CultureCornerFilters = ({
   clearFilters,
   applyFilterChange,
 }: CultureCornerFiltersProps) => {
-  const titleId = 'culture-filters-title';
+  const titleId = useId();
   const masterBoxId = useId();
   const specificBoxId = useId();
 

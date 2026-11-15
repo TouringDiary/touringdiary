@@ -12,7 +12,7 @@ export interface AnchoredPopoverProps {
   children: React.ReactNode;
   align?: AnchoredAlign;
   className?: string;
-  /** Merged into the portaled panel style (after position; z-index stays owned by the shell). */
+  /** Merged after the measured position. `z-index` remains `Z_POPOVER`. */
   style?: React.CSSProperties;
   /** Optional layout boundary — popover is clamped inside this element (and the viewport). */
   boundaryRef?: React.RefObject<HTMLElement | null>;
@@ -26,8 +26,12 @@ export interface AnchoredPopoverProps {
   'aria-label'?: string;
   'aria-labelledby'?: string;
   'aria-describedby'?: string;
-  /** Optional ref to the portaled panel root (for focus-trap coordination with parent modals). */
-  panelRef?: React.RefObject<HTMLDivElement | null>;
+  /**
+   * Ref mutabile del pannello portalato, per il coordinamento del focus con la modale padre.
+   * Va creato con `useRef<HTMLDivElement | null>(null)`: è il sovraccarico di @types/react 18
+   * che rende `current` scrivibile.
+   */
+  panelRef?: React.MutableRefObject<HTMLDivElement | null>;
 }
 
 /**
@@ -54,7 +58,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
   'aria-describedby': ariaDescribedby,
   panelRef,
 }) => {
-  const popoverRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
   const setPopoverRef = useCallback(
     (node: HTMLDivElement | null) => {
       popoverRef.current = node;
@@ -100,7 +104,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
   if (!isOpen || !position || typeof document === 'undefined') return null;
 
   const panelClassName = `fixed ${align === 'center' ? '-translate-x-1/2' : ''} ${ready ? 'animate-in fade-in zoom-in-95' : 'opacity-0 pointer-events-none'} ${className}`;
-  const panelStyle: React.CSSProperties = { zIndex: Z_POPOVER, ...position, ...style };
+  const panelStyle: React.CSSProperties = { ...position, ...style, zIndex: Z_POPOVER };
 
   // Ruoli ARIA espliciti per branch: Biome analizza staticamente role/aria-* (non prop dinamiche).
   let panel: React.ReactNode;

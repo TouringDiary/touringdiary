@@ -36,6 +36,7 @@ import { useSystemMessage } from '@/hooks/useSystemMessage';
 import { calculateDistance } from '@/services/geo';
 import type { ItineraryItem, PoiCategory, PointOfInterest } from '@/types';
 import { openMap } from '@/utils/common';
+import { DiaryTimeWheel } from './DiaryTimeWheel';
 import { TL_ARC_REACH, TL_LINE_X, TL_RAIL_W } from './timelineLayout';
 
 // COSTANTE ALTEZZA RIGA (1.75rem, la riga del diario)
@@ -89,12 +90,6 @@ const CUSTOM_ICONS: Record<string, React.ElementType> = {
   shop: ShoppingBag,
   music: Music,
 };
-
-const TIME_SLOTS = Array.from({ length: 96 }, (_, i) => {
-  const h = Math.floor(i / 4);
-  const m = (i % 4) * 15;
-  return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}`;
-});
 
 const getCategoryIcon = (category: PoiCategory, cls = 'w-4 h-4') => {
   switch (category) {
@@ -267,7 +262,6 @@ export const ItineraryItemCard: React.FC<ItineraryItemCardProps> = ({
   const durationStyle = useDynamicStyles('diary_duration', isMobile);
   const iconAnchorRef = useRef<HTMLDivElement>(null);
   const transportAnchorRef = useRef<HTMLButtonElement>(null);
-  const timeSelectRef = useRef<HTMLSelectElement>(null);
   const timeButtonRef = useRef<HTMLButtonElement>(null);
   const noteInputRef = useRef<HTMLInputElement>(null);
   const noteButtonRef = useRef<HTMLButtonElement>(null);
@@ -311,16 +305,12 @@ export const ItineraryItemCard: React.FC<ItineraryItemCardProps> = ({
     const editingThisTime = editingTimeId === item.id;
     if (editingThisTime) {
       timeEditorWasOpenRef.current = true;
-      timeSelectRef.current?.focus();
       return;
     }
     if (!timeEditorWasOpenRef.current) return;
     timeEditorWasOpenRef.current = false;
-    if (
-      document.activeElement === timeSelectRef.current ||
-      document.activeElement === document.body
-    ) {
-      timeButtonRef.current?.focus();
+    if (document.activeElement === document.body) {
+      timeButtonRef.current?.focus({ preventScroll: true });
     }
   }, [editingTimeId, item.id]);
 
@@ -687,40 +677,29 @@ export const ItineraryItemCard: React.FC<ItineraryItemCardProps> = ({
             <div className={`${rowHeightClass} flex items-center relative z-floating-panel w-full`}>
               {/* TIME SLOT */}
               <div className="w-12 flex flex-col items-center justify-center shrink-0 h-full z-floating-panel relative pointer-events-auto leading-[1.75rem] border-r border-stone-300/30">
-                {editingTimeId === item.id ? (
-                  <select
-                    ref={timeSelectRef}
-                    className={`w-full bg-transparent text-stone-900 border-b border-stone-500 p-0 h-full leading-[1.75rem] appearance-none text-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-amber-600 ${timeSlotStyle}`}
-                    aria-label="Orario della tappa"
-                    value={item.timeSlotStr}
-                    onChange={(e) => {
-                      onTimeChange(item.id, e.target.value, dayIndex);
-                      onSetEditingTime(null);
-                    }}
-                    onBlur={() => onSetEditingTime(null)}
-                  >
-                    <option value="" disabled>
-                      --:--
-                    </option>
-                    {TIME_SLOTS.map((t) => (
-                      <option key={t} value={t}>
-                        {t}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <button
-                    type="button"
-                    ref={timeButtonRef}
-                    onClick={() => onSetEditingTime(item.id)}
-                    className={`${timeSlotStyle} leading-[1.75rem] flex items-center justify-center w-full h-full hover:text-amber-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-amber-600`}
-                    aria-label={`Orario ${item.timeSlotStr || 'non impostato'}`}
-                  >
-                    {item.timeSlotStr || (
-                      <span className="text-stone-400 font-mono text-xs">--:--</span>
-                    )}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  ref={timeButtonRef}
+                  aria-expanded={editingTimeId === item.id}
+                  aria-haspopup="dialog"
+                  onClick={() => onSetEditingTime(editingTimeId === item.id ? null : item.id)}
+                  className={`${timeSlotStyle} leading-[1.75rem] flex items-center justify-center w-full h-full hover:text-amber-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-amber-600 ${editingTimeId === item.id ? 'shadow-[inset_0_-2px_0_0_#d97706]' : ''}`}
+                  aria-label={
+                    item.timeSlotStr ? `Modifica orario ${item.timeSlotStr}` : 'Imposta orario'
+                  }
+                >
+                  {item.timeSlotStr || (
+                    <span className="text-stone-400 font-mono text-xs">--:--</span>
+                  )}
+                </button>
+                <DiaryTimeWheel
+                  isOpen={editingTimeId === item.id}
+                  onClose={() => onSetEditingTime(null)}
+                  onConfirm={(time: string) => onTimeChange(item.id, time, dayIndex)}
+                  anchorRef={timeButtonRef}
+                  value={item.timeSlotStr}
+                  timeClassName={timeSlotStyle}
+                />
               </div>
 
               {/* POI NAME */}

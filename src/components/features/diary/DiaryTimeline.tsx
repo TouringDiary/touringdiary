@@ -53,7 +53,7 @@ export const DiaryTimeline: React.FC<DiaryTimelineProps> = (props) => {
   const [visibleCitiesCount, setVisibleCitiesCount] = useState(0);
   const cityDotsAnchorRef = useRef<HTMLButtonElement>(null);
   const cityListRef = useRef<HTMLDivElement>(null);
-  const cityPanelRef = useRef<HTMLDivElement>(null);
+  const cityPanelRef = useRef<HTMLDivElement | null>(null);
   const focusCityOnOpenRef = useRef(false);
   const restoreCityFocusRef = useRef(false);
   const cityWasOpenRef = useRef(false);
@@ -355,6 +355,9 @@ export const DiaryTimeline: React.FC<DiaryTimelineProps> = (props) => {
                       aria-expanded={cityTooltipOpen}
                       aria-haspopup="dialog"
                       aria-label={`Altre ${uniqueCityIds.length - shownCityCount} città`}
+                      onPointerEnter={(event) => {
+                        cityPointerIsMouseRef.current = event.pointerType === 'mouse';
+                      }}
                       onMouseEnter={handleCityTooltipEnter}
                       onMouseLeave={handleCityTooltipLeave}
                       onPointerDown={(event) => {

@@ -1,6 +1,9 @@
 import { Link2, Paperclip, Trash2 } from 'lucide-react';
 import type React from 'react';
+import { useLayoutEffect, useRef } from 'react';
+import { useDynamicStyles } from '@/hooks/useDynamicStyles';
 import type { ItineraryItem } from '@/types';
+import { DiaryTimeWheel } from './DiaryTimeWheel';
 import { TL_LINE_X, TL_RAIL_W } from './timelineLayout';
 
 interface DiaryMemoCardProps {
@@ -15,12 +18,6 @@ interface DiaryMemoCardProps {
   isLastNode?: boolean;
 }
 
-const TIME_SLOTS = Array.from({ length: 96 }, (_, i) => {
-  const h = Math.floor(i / 4);
-  const m = (i % 4) * 15;
-  return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}`;
-});
-
 export const DiaryMemoCard: React.FC<DiaryMemoCardProps> = ({
   item,
   onMemoClick,
@@ -32,6 +29,23 @@ export const DiaryMemoCard: React.FC<DiaryMemoCardProps> = ({
   isFirstNode,
   isLastNode,
 }) => {
+  const timeButtonRef = useRef<HTMLButtonElement>(null);
+  const timeEditorWasOpenRef = useRef(false);
+  const timeSlotStyle = useDynamicStyles('diary_time_slot', isMobile);
+  const editingTime = editingTimeId === item.id;
+
+  useLayoutEffect(() => {
+    if (editingTime) {
+      timeEditorWasOpenRef.current = true;
+      return;
+    }
+    if (!timeEditorWasOpenRef.current) return;
+    timeEditorWasOpenRef.current = false;
+    if (document.activeElement === document.body) {
+      timeButtonRef.current?.focus({ preventScroll: true });
+    }
+  }, [editingTime]);
+
   // LAYOUT RIGIDO PER ALLINEAMENTO GRIGLIA — rispecchia ItineraryItemCard:
   // 1. Timeline (linea + nodo): w-14
   // 2. Colonna Orario: w-12
@@ -72,59 +86,72 @@ export const DiaryMemoCard: React.FC<DiaryMemoCardProps> = ({
       <div className="flex-1 flex items-center gap-0 min-w-0 h-full">
         {/* 3a. ORARIO */}
         <div className="w-12 flex items-center justify-center shrink-0 h-full">
-          {editingTimeId === item.id ? (
-            <select
-              autoFocus
-              className="bg-white border border-indigo-500 rounded text-[10px] font-mono px-0 py-0 outline-none w-10 text-center shadow-lg h-5"
-              value={item.timeSlotStr}
-              onChange={(e) => {
-                onTimeChange(item.id, e.target.value);
-                onSetEditingTime(null);
-              }}
-              onBlur={() => onSetEditingTime(null)}
-            >
-              {TIME_SLOTS.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <button
-              type="button"
-              onClick={() => onSetEditingTime(item.id)}
-              className="text-[10px] font-mono font-bold text-slate-400 hover:text-indigo-600 transition-colors leading-[1.75rem] h-full flex items-center"
-            >
-              {item.timeSlotStr || '--:--'}
-            </button>
-          )}
+          <button
+            type="button"
+            ref={timeButtonRef}
+            aria-expanded={editingTime}
+            aria-haspopup="dialog"
+            onClick={() => onSetEditingTime(editingTime ? null : item.id)}
+            className={`${timeSlotStyle} leading-[1.75rem] h-full flex items-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-amber-600 ${
+              editingTime ? 'shadow-[inset_0_-2px_0_0_#d97706]' : ''
+            }`}
+            aria-label={item.timeSlotStr ? `Modifica orario ${item.timeSlotStr}` : 'Imposta orario'}
+          >
+            {item.timeSlotStr || '--:--'}
+          </button>
+          <DiaryTimeWheel
+            isOpen={editingTime}
+            onClose={() => onSetEditingTime(null)}
+            onConfirm={(time: string) => onTimeChange(item.id, time)}
+            anchorRef={timeButtonRef}
+            value={item.timeSlotStr}
+            timeClassName={timeSlotStyle}
+          />
         </div>
 
-        {/* 3b. CARD MEMO (ELEGANT SOFT STYLE) */}
+        {/* 3b. CARD MEMO — il salto alla risorsa è un bottone, la rimozione è un bottone fratello */}
         <div
-          onClick={() => item.linkedResourceId && onMemoClick(item.linkedResourceId)}
-          className="flex-1 bg-slate-50 border border-slate-200 rounded-lg px-3 h-[1.75rem] shadow-sm flex items-center justify-between cursor-pointer hover:bg-white hover:border-indigo-200 hover:shadow-md transition-all group/card ml-1 relative overflow-hidden"
+          className={`group/card relative ml-1 flex h-[1.75rem] flex-1 items-center justify-between overflow-hidden rounded-lg border border-slate-200 bg-slate-50 px-3 shadow-sm transition-all ${
+            item.linkedResourceId ? 'hover:border-indigo-200 hover:bg-white hover:shadow-md' : ''
+          }`}
         >
-          <div className="w-0.5 h-full absolute left-0 top-0 bg-indigo-400/50"></div>
+          <div className="absolute left-0 top-0 h-full w-0.5 bg-indigo-400/50" aria-hidden="true" />
 
-          <div className="flex items-center gap-2 overflow-hidden h-full">
-            <span className="text-xs font-serif italic text-slate-600 truncate leading-[1.75rem] h-full flex items-center">
-              Nota:{' '}
-              <span className="font-semibold text-slate-800 not-italic ml-1">{item.poi.name}</span>
-            </span>
-            {item.linkedResourceId && <Link2 className="w-3 h-3 text-indigo-300" />}
-          </div>
+          {item.linkedResourceId ? (
+            <button
+              type="button"
+              onClick={() => {
+                const linkedId = item.linkedResourceId;
+                if (linkedId) onMemoClick(linkedId);
+              }}
+              className="flex h-full min-w-0 flex-1 items-center gap-2 bg-transparent text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-indigo-600"
+            >
+              <span className="flex h-full min-w-0 items-center truncate font-serif text-xs italic leading-[1.75rem] text-slate-600">
+                Nota:{' '}
+                <span className="ml-1 font-semibold not-italic text-slate-800">
+                  {item.poi.name}
+                </span>
+              </span>
+              <Link2 className="h-3 w-3 shrink-0 text-indigo-300" aria-hidden="true" />
+            </button>
+          ) : (
+            <div className="flex h-full min-w-0 flex-1 items-center">
+              <span className="flex h-full min-w-0 items-center truncate font-serif text-xs italic leading-[1.75rem] text-slate-600">
+                Nota:{' '}
+                <span className="ml-1 font-semibold not-italic text-slate-800">
+                  {item.poi.name}
+                </span>
+              </span>
+            </div>
+          )}
 
           <button
             type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onRemove(item.id);
-            }}
-            className="p-1 text-slate-300 hover:text-stone-700 rounded transition-colors opacity-0 group-hover/card:opacity-100"
-            title="Rimuovi Memo"
+            onClick={() => onRemove(item.id)}
+            className="rounded p-1 text-slate-300 opacity-100 transition-colors hover:text-stone-700 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-stone-700 [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover/card:opacity-100"
+            aria-label="Rimuovi memo"
           >
-            <Trash2 className="w-3 h-3" />
+            <Trash2 className="h-3 w-3" aria-hidden="true" />
           </button>
         </div>
       </div>
