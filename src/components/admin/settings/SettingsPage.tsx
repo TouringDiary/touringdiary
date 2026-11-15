@@ -1,6 +1,6 @@
 import { FolderKanban, Globe2, Layers, Link, Palette, Puzzle, Settings } from 'lucide-react';
 import type React from 'react';
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useConfig } from '@/context/ConfigContext';
 import type { PartnerIntegration } from '@/types/partners';
 import { AdminPageHeader } from '../common/AdminPageHeader';
@@ -25,8 +25,15 @@ const TABS = [
 export const SettingsPage: React.FC = () => {
   const { configs, isLoading, refreshConfig } = useConfig();
   const [activeTab, setActiveTab] = useState('design_system');
+  const reloadSettings = useCallback(async () => {
+    const refreshed = await refreshConfig();
+    if (!refreshed) {
+      throw new Error("Impostazioni salvate. L'aggiornamento della configurazione non è riuscito.");
+    }
+  }, [refreshConfig]);
+  const hasConfigs = Object.keys(configs).length > 0;
 
-  if (isLoading) {
+  if (isLoading && !hasConfigs) {
     return <div>Caricamento configurazioni...</div>;
   }
 
@@ -71,21 +78,29 @@ export const SettingsPage: React.FC = () => {
         ) : activeTab === 'myworld_style' ? (
           <MyWorldStyleSettingsPanel />
         ) : activeTab === 'workspace_engine' ? (
-          <WorkspaceEngineSettingsPanel onSaveSuccess={refreshConfig} />
+          <WorkspaceEngineSettingsPanel onSaveSuccess={reloadSettings} />
         ) : activeTab === 'partner_integrations' ? (
-          <PartnerIntegrationsPanel
-            key={activeTab}
-            configKey={activeTab}
-            data={configs.partner_integrations ?? EMPTY_PARTNER_INTEGRATIONS}
-            onSaveSuccess={refreshConfig}
-          />
+          isLoading && !Object.hasOwn(configs, 'partner_integrations') ? (
+            <div className="p-8 text-center text-slate-400">
+              Caricamento integrazioni partner...
+            </div>
+          ) : (
+            <PartnerIntegrationsPanel
+              key={activeTab}
+              configKey={activeTab}
+              data={configs.partner_integrations ?? EMPTY_PARTNER_INTEGRATIONS}
+              onSaveSuccess={reloadSettings}
+            />
+          )
+        ) : isLoading && !Object.hasOwn(configs, activeTab) ? (
+          <div className="p-8 text-center text-slate-400">Caricamento configurazione...</div>
         ) : activeConfigData !== undefined && activeConfigData !== null ? (
           <GlobalSettingsPanel
             key={activeTab}
             title={TABS.find((t) => t.id === activeTab)?.label || 'Pannello'}
             configKey={activeTab}
             data={activeConfigData}
-            onSaveSuccess={refreshConfig}
+            onSaveSuccess={reloadSettings}
           />
         ) : (
           <div className="text-center p-8 bg-slate-800/50 rounded-lg">

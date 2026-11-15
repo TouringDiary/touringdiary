@@ -32,7 +32,7 @@ Registrazione architetturale 2026-07-16 — SSOT: `AI_CONTEXT/33_ID_MODEL_DUAL_F
 *   **`city_tour_operators`**: Operatori turistici (spesso mappati come `city_services`).
 
 ### Business & Economics
-*   **`sponsors`**: Contratti attivi, tier, scadenze e campo JSON `partner_logs`.
+*   **`sponsors`**: Contratti attivi, tier, scadenze e campo JSON `partner_logs`. Il Gold (`plans.type = REGIONAL_ACTIVITY`) ha la relazione territoriale in `region_id` (migrazione `20261101194500`, **applicata** sul remoto; FK `regions(id)` ON DELETE RESTRICT; indice parziale su `region_id IS NOT NULL`). I piani locali restano su `city_id`.
 *   **`shops`**: Marketplace (Botteghe) con rating, likes e campo JSON `reviews`.
 *   **`shop_products`**: Catalogo prodotti delle botteghe.
 *   **`subscriptions`**: Abbonamenti utenti collegati a `pricing_versions`.

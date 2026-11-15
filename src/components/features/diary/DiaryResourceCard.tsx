@@ -1,13 +1,67 @@
-import { Eye, Globe, Pencil, Phone, Trash2 } from 'lucide-react';
+import { Globe, Pencil, Phone, Trash2, X } from 'lucide-react';
 import type React from 'react';
 import { useState } from 'react';
 import { DeleteConfirmationModal } from '@/components/common/DeleteConfirmationModal';
 import { ImageWithFallback } from '@/components/common/ImageWithFallback';
 import { SwipeToDelete } from '@/components/common/SwipeToDelete';
+import { useBelowLg } from '@/hooks/ui/useBelowLg';
 import { useMobileCompact } from '@/hooks/ui/useMobileCompact';
 import { useDynamicStyles } from '@/hooks/useDynamicStyles';
 import { useSystemMessage } from '@/hooks/useSystemMessage';
 import type { ItineraryItem, PointOfInterest } from '@/types';
+
+function externalHttpUrl(value: string | null | undefined): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    if (url.username !== '' || url.password !== '') return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Costruisce un tel: senza cambiare il numero mostrato.
+ * Un solo `+`, solo in testa. `00` iniziale diventa `+` se il resto è valido.
+ * Il numero, senza estensione, ha da 3 a 15 cifre e non è fatto di soli zeri.
+ * Un'estensione finale resta nel parametro `ext` solo se il numero lo è.
+ */
+function telephoneHref(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const extensionMatch = /(?:ext\.?|x|#)\s*(\d+)\s*$/i.exec(trimmed);
+  const main = (extensionMatch ? trimmed.slice(0, extensionMatch.index) : trimmed).trim();
+  if (!main) return null;
+  const plusCount = main.split('+').length - 1;
+  if (plusCount > 1 || (plusCount === 1 && !main.startsWith('+'))) return null;
+  if (!/^\+?[\d\s()./-]+$/.test(main)) return null;
+  let parenthesisDepth = 0;
+  for (const char of main) {
+    if (char === '(') parenthesisDepth += 1;
+    else if (char === ')') {
+      parenthesisDepth -= 1;
+      if (parenthesisDepth < 0) return null;
+    }
+  }
+  if (parenthesisDepth !== 0) return null;
+  const digits = main.replace(/\D/g, '');
+  let prefix = '';
+  let national = digits;
+  if (main.startsWith('+')) {
+    if (digits.startsWith('00')) return null;
+    prefix = '+';
+  } else if (digits.startsWith('00')) {
+    prefix = '+';
+    national = digits.slice(2);
+  }
+  if (national.length < 3 || national.length > 15) return null;
+  if (/^0+$/.test(national)) return null;
+  const extension = extensionMatch ? `;ext=${extensionMatch[1]}` : '';
+  return `tel:${prefix}${national}${extension}`;
+}
 
 interface DiaryResourceCardProps {
   item: ItineraryItem;
@@ -19,8 +73,8 @@ interface DiaryResourceCardProps {
 
 /**
  * Guida / Tour Operator nel Diario.
- * Mobile (<lg): contenuto + barra azioni a target touch 44px (altezza auto).
- * Desktop (lg+): griglia compatta 2×1.75rem come le altre righe diario.
+ * La scheda resta due righe da 1.75rem: le azioni stanno sulla riga del nome,
+ * la tipologia sulla riga sotto. Sotto lg il tocco è 44px senza ingrandire l'icona.
  */
 export const DiaryResourceCard: React.FC<DiaryResourceCardProps> = ({
   item,
@@ -32,6 +86,7 @@ export const DiaryResourceCard: React.FC<DiaryResourceCardProps> = ({
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
 
   const isMobile = useMobileCompact();
+  const isBelowLg = useBelowLg();
   const poiNameStyle = useDynamicStyles('diary_poi_name', isMobile);
   const { getText: getDeleteText } = useSystemMessage('confirm_delete_diary_item');
 
@@ -42,7 +97,8 @@ export const DiaryResourceCard: React.FC<DiaryResourceCardProps> = ({
         ? 'Tour Operator'
         : 'Servizio';
 
-  const hasWeb = !!poi.contactInfo?.website;
+  const websiteUrl = externalHttpUrl(poi.contactInfo?.website);
+  const phoneHref = telephoneHref(poi.contactInfo?.phone);
 
   const deleteMsgData = getDeleteText({
     poiName: poi.name,
@@ -55,106 +111,107 @@ export const DiaryResourceCard: React.FC<DiaryResourceCardProps> = ({
   };
 
   const actionClass =
-    'inline-flex items-center justify-center min-h-11 min-w-11 rounded transition-colors touch-manipulation hover:bg-stone-200 lg:min-h-8 lg:min-w-8';
+    "relative inline-flex h-full w-7 shrink-0 items-center justify-center rounded bg-transparent text-stone-500 transition-colors touch-manipulation before:absolute before:inset-x-0 before:top-1/2 before:h-[44px] before:-translate-y-1/2 before:content-[''] hover:bg-stone-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-amber-600 lg:w-8 lg:before:hidden";
 
+  const desktopActionVisibility =
+    '[@media(hover:hover)_and_(min-width:1024px)]:pointer-events-none [@media(hover:hover)_and_(min-width:1024px)]:opacity-0 [@media(hover:hover)_and_(min-width:1024px)]:transition-opacity [@media(hover:hover)_and_(min-width:1024px)]:duration-150 [@media(hover:hover)_and_(min-width:1024px)]:group-hover/item:pointer-events-auto [@media(hover:hover)_and_(min-width:1024px)]:group-hover/item:opacity-100 [@media(hover:hover)_and_(min-width:1024px)]:group-focus-within/item:pointer-events-auto [@media(hover:hover)_and_(min-width:1024px)]:group-focus-within/item:opacity-100';
+
+  // Le tappe sono in px-2; queste schede no. mr-2 riporta il bordo destro
+  // (swipe sotto lg, X da lg) sulla stessa verticale, senza cambiare i padding interni.
   return (
     <SwipeToDelete
       onDelete={() => setShowDeleteConfirm(true)}
-      label={`Elimina ${typeLabel.toLowerCase()}`}
+      label="Elimina"
       inlineLabel
       revealClassName="inset-y-[10%] rounded-xl"
+      className="max-lg:mr-2"
     >
       <div
         id={`resource-${item.id}`}
-        className="group/item relative flex w-full min-w-0 flex-col border-b border-stone-200/50 last:border-0 box-border lg:h-[3.5rem] lg:flex-row lg:overflow-hidden"
+        className="group/item relative flex h-[3.5rem] w-full min-w-0 flex-row items-stretch border-b border-stone-200/50 box-border hover:bg-black/5 last:border-0 max-lg:overflow-visible lg:w-auto lg:mr-2 lg:overflow-hidden"
       >
-        {/* Superficie principale → mini-card (BusinessView). */}
         <button
           type="button"
           onClick={() => onViewDetail(poi)}
-          className="flex min-w-0 flex-1 items-stretch text-left border-0 bg-transparent p-0 cursor-pointer hover:bg-black/[0.03] transition-colors rounded-sm min-h-[3.5rem] lg:h-full"
+          className="absolute inset-0 z-10 cursor-pointer rounded-sm border-0 bg-transparent p-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-amber-600"
           aria-label={`Apri scheda ${typeLabel}: ${poi.name}`}
+        />
+        <div
+          className="pointer-events-none relative flex w-14 shrink-0 items-center justify-center"
+          aria-hidden
         >
-          <div className="w-14 shrink-0 relative flex items-center justify-center pointer-events-none">
-            <div className="w-10 h-10 rounded-full overflow-hidden border border-stone-300 shadow-sm bg-stone-200">
-              <ImageWithFallback
-                src={poi.imageUrl}
-                alt=""
-                className="w-full h-full object-cover"
-                category="guide"
-              />
-            </div>
+          <div className="h-10 w-10 overflow-hidden rounded-full border border-stone-300 bg-stone-200 shadow-sm">
+            <ImageWithFallback
+              src={poi.imageUrl}
+              alt=""
+              className="h-full w-full object-cover"
+              category="guide"
+            />
           </div>
-
-          <div className="flex-1 flex flex-col min-w-0 justify-center pr-1 pointer-events-none py-1 lg:py-0">
-            <div className="flex items-center min-h-[1.75rem] w-full min-w-0">
+        </div>
+        <div className="flex h-full min-w-0 flex-1 flex-col">
+          <div className="flex h-[1.75rem] w-full min-w-0 items-center pr-1 lg:border-b lg:border-stone-300">
+            <div className="flex h-full min-w-0 flex-1 items-center border-b border-stone-300 max-lg:mr-2 lg:mr-0 lg:border-b-0">
               <h4
-                className={`${poiNameStyle} truncate leading-none group-hover/item:text-amber-700 transition-colors`}
+                className={`${poiNameStyle} pointer-events-none m-0 flex h-full min-w-0 flex-1 items-center truncate p-0 leading-none transition-colors group-hover/item:text-amber-700`}
               >
                 {poi.name}
               </h4>
-            </div>
-            <div className="flex items-center min-h-[1.75rem] w-full min-w-0 border-t border-stone-100/50 lg:border-t">
-              <span className="text-[9px] font-bold text-stone-400 uppercase tracking-wide truncate pr-2">
-                {typeLabel}
-              </span>
-            </div>
-          </div>
-        </button>
-
-        {/* Azioni: barra touch dedicata su mobile; colonna compatta su desktop. */}
-        <div className="flex shrink-0 flex-row items-center justify-end gap-0.5 border-t border-stone-100/50 px-1 py-1 min-h-11 lg:min-h-0 lg:h-full lg:w-auto lg:max-w-[12rem] lg:flex-col lg:justify-between lg:border-t-0 lg:py-0 lg:pr-1">
-          <div className="flex items-center justify-end gap-0.5">
-            {hasWeb && (
-              <a
-                href={poi.contactInfo?.website ?? undefined}
-                target="_blank"
-                rel="noopener noreferrer"
-                className={`${actionClass} text-stone-500 hover:text-indigo-600`}
-                title="Sito Web"
-                aria-label="Sito Web"
+              <div
+                className={`pointer-events-auto relative z-20 flex h-full shrink-0 items-center ${desktopActionVisibility}`}
               >
-                <Globe className="w-3.5 h-3.5" />
-              </a>
-            )}
-            <button
-              type="button"
-              onClick={() => onViewDetail(poi)}
-              className={`${actionClass} text-stone-500 hover:text-stone-800`}
-              title="Dettagli"
-              aria-label="Dettagli"
-            >
-              <Eye className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => onEditResource(item)}
-              className={`${actionClass} text-stone-500 hover:text-amber-600`}
-              title="Modifica"
-              aria-label="Modifica"
-            >
-              <Pencil className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowDeleteConfirm(true)}
-              className={`hidden lg:inline-flex ${actionClass} text-stone-400 hover:bg-red-100 hover:text-red-500`}
-              title="Rimuovi"
-              aria-label={`Rimuovi ${typeLabel}`}
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
+                <button
+                  type="button"
+                  onClick={() => onEditResource(item)}
+                  className={`${actionClass} hover:text-amber-600`}
+                  aria-label="Modifica"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </button>
+                {websiteUrl ? (
+                  <a
+                    href={websiteUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`${actionClass} hover:text-indigo-600`}
+                    aria-label="Sito web"
+                  >
+                    <Globe className="h-3.5 w-3.5" />
+                  </a>
+                ) : null}
+                {phoneHref ? (
+                  <a
+                    href={phoneHref}
+                    className={`${actionClass} hover:text-emerald-600`}
+                    aria-label={`Chiama ${poi.contactInfo?.phone?.trim() ?? ''}`}
+                  >
+                    <Phone className="h-3.5 w-3.5" />
+                  </a>
+                ) : null}
+                {!isBelowLg ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowDeleteConfirm(true)}
+                    className="flex h-full w-8 shrink-0 cursor-pointer items-center justify-center p-1 text-stone-400 hover:text-red-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-amber-600"
+                    aria-label={`Rimuovi ${typeLabel}`}
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowDeleteConfirm(true)}
+                    className="sr-only pointer-events-none focus-visible:not-sr-only focus-visible:pointer-events-auto focus-visible:absolute focus-visible:right-1 focus-visible:top-0 focus-visible:z-30 focus-visible:inline-flex focus-visible:h-[1.75rem] focus-visible:items-center focus-visible:bg-white focus-visible:px-2 focus-visible:text-xs focus-visible:font-bold focus-visible:text-red-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-amber-600"
+                  >
+                    {`Rimuovi ${typeLabel}`}
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
-
-          {poi.contactInfo?.phone ? (
-            <a
-              href={`tel:${poi.contactInfo.phone}`}
-              className="flex items-center gap-1 max-w-[9rem] min-h-11 px-1.5 text-[10px] font-bold text-stone-600 hover:text-emerald-600 transition-colors bg-white/50 rounded border border-stone-200 touch-manipulation lg:min-h-0 lg:h-auto lg:max-w-full lg:py-0.5"
-            >
-              <Phone className="w-3 h-3 shrink-0" />
-              <span className="truncate">{poi.contactInfo.phone}</span>
-            </a>
-          ) : null}
+          <span className="pointer-events-none flex h-[1.75rem] w-full min-w-0 items-center pr-1 text-[9px] font-bold uppercase tracking-wide text-stone-400">
+            <span className="truncate pr-2">{typeLabel}</span>
+          </span>
         </div>
 
         <DeleteConfirmationModal

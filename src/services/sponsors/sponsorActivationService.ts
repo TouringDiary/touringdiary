@@ -2,7 +2,7 @@ import { supabase } from '../supabaseClient';
 
 /**
  * Attivazione atomica: crea contratto sponsor, risorsa UI, subscription e converte la richiesta.
- * Sostituisce il flusso split createSponsorFromRequest + activate_sponsor_with_resource (DL-017).
+ * Unico percorso client post–DL-017 (`activate_sponsor_from_request`).
  */
 export const activateSponsorFromRequestAsync = async (
   requestId: string,
@@ -27,18 +27,4 @@ export const activateSponsorFromRequestAsync = async (
   }
 
   return data;
-};
-
-/**
- * @deprecated Percorso legacy rimosso dal client (DL-017). Usare activateSponsorFromRequestAsync.
- */
-export const activateSponsorWithResourceAsync = async (
-  _sponsorId: string,
-  _requestId: string,
-  _pricingVersionId: string,
-  _ownerId?: string,
-): Promise<never> => {
-  throw new Error(
-    'activateSponsorWithResourceAsync è deprecata. Usare activateSponsorFromRequestAsync.',
-  );
 };

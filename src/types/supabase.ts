@@ -6777,14 +6777,6 @@ export type Database = {
         }
         Returns: string
       }
-      activate_sponsor_with_resource: {
-        Args: {
-          p_pricing_version_id: string
-          p_request_id: string
-          p_sponsor_id: string
-        }
-        Returns: string
-      }
       add_community_reply: {
         Args: { p_parent_reply_id?: string; p_post_id: string; p_text: string }
         Returns: {

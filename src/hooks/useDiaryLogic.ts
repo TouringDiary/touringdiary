@@ -23,9 +23,16 @@ interface UseDiaryLogicProps {
   user: User;
   onUserUpdate?: (user: User) => void;
   onDayDropProp: (dayIndex: number, data: string, targetTime?: string) => void;
+  /** False mentre il permesso è in caricamento, in errore o assente. */
+  contentWritesAllowed: boolean;
 }
 
-export const useDiaryLogic = ({ user, onUserUpdate, onDayDropProp }: UseDiaryLogicProps) => {
+export const useDiaryLogic = ({
+  user,
+  onUserUpdate,
+  onDayDropProp,
+  contentWritesAllowed,
+}: UseDiaryLogicProps) => {
   // Context Access
   const {
     itinerary,
@@ -48,10 +55,18 @@ export const useDiaryLogic = ({ user, onUserUpdate, onDayDropProp }: UseDiaryLog
   const collaborationLive = useCollaborationLive();
 
   const guardCollaborativeWrite = useCallback(() => {
-    if (collaborationReadOnly) return true;
+    if (!contentWritesAllowed || collaborationReadOnly) return true;
     collaborationLive.notifyLocalActivity();
     return false;
-  }, [collaborationLive, collaborationReadOnly]);
+  }, [collaborationLive, collaborationReadOnly, contentWritesAllowed]);
+
+  const setItineraryGuarded = useCallback(
+    (update: React.SetStateAction<Itinerary>) => {
+      if (guardCollaborativeWrite()) return;
+      setItinerary(update);
+    },
+    [guardCollaborativeWrite, setItinerary],
+  );
 
   // --- LOCAL STATE ---
   const [editingTimeId, setEditingTimeId] = useState<string | null>(null);
@@ -225,6 +240,7 @@ export const useDiaryLogic = ({ user, onUserUpdate, onDayDropProp }: UseDiaryLog
       viaggioOptions?: SaveUserDraftViaggioOptions,
     ): Promise<string | null> => {
       try {
+        if (guardCollaborativeWrite()) return null;
         if (isGuest) return null;
         if (isSaveAs && nameOverride) {
           if (viaggioOptions !== undefined) {
@@ -243,7 +259,7 @@ export const useDiaryLogic = ({ user, onUserUpdate, onDayDropProp }: UseDiaryLog
         return null;
       }
     },
-    [documentSave, isGuest, saveProject, resetStack],
+    [documentSave, guardCollaborativeWrite, isGuest, saveProject, resetStack],
   );
 
   const handleDateChange = useCallback(
@@ -551,10 +567,11 @@ export const useDiaryLogic = ({ user, onUserUpdate, onDayDropProp }: UseDiaryLog
 
   const handleLoadProject = useCallback(
     (project: Itinerary) => {
+      if (guardCollaborativeWrite()) return;
       loadProject(project);
       resetStack();
     },
-    [loadProject, resetStack],
+    [guardCollaborativeWrite, loadProject, resetStack],
   );
 
   const handleDeleteProject = useCallback(
@@ -572,6 +589,7 @@ export const useDiaryLogic = ({ user, onUserUpdate, onDayDropProp }: UseDiaryLog
   }, [clearItinerary, resetStack, guardCollaborativeWrite]);
 
   const handlePublish = async () => {
+    if (guardCollaborativeWrite()) return;
     if (user.role === 'guest' || !itinerary.items.length || !itinerary.name) {
       console.warn('Accedi e dai un nome al viaggio per pubblicare.');
       return;
@@ -604,6 +622,7 @@ export const useDiaryLogic = ({ user, onUserUpdate, onDayDropProp }: UseDiaryLog
   };
 
   const handleRequestPublish = useCallback(() => {
+    if (!contentWritesAllowed || collaborationReadOnly) return;
     if (user.role === 'guest') return;
     if (isAlreadyPublished) return;
     if (!isDiaryPersisted(itinerary, savedProjects)) {
@@ -611,7 +630,14 @@ export const useDiaryLogic = ({ user, onUserUpdate, onDayDropProp }: UseDiaryLog
       return;
     }
     setPublishModalOpen(true);
-  }, [user.role, isAlreadyPublished, itinerary, savedProjects]);
+  }, [
+    contentWritesAllowed,
+    collaborationReadOnly,
+    user.role,
+    isAlreadyPublished,
+    itinerary,
+    savedProjects,
+  ]);
 
   useEffect(() => {
     if (!itinerary.id || user.role === 'guest') {
@@ -697,9 +723,13 @@ export const useDiaryLogic = ({ user, onUserUpdate, onDayDropProp }: UseDiaryLog
 
   const handleDrop = useCallback(
     (e: React.DragEvent) => {
-      if (guardCollaborativeWrite()) return;
       e.preventDefault();
       e.stopPropagation();
+      if (guardCollaborativeWrite()) {
+        dragCounter.current = 0;
+        setIsDraggingOver(false);
+        return;
+      }
 
       // Recupera i dati del POI trascinato
       const data =
@@ -718,8 +748,13 @@ export const useDiaryLogic = ({ user, onUserUpdate, onDayDropProp }: UseDiaryLog
 
   const handleContainerDrop = useCallback(
     (e: React.DragEvent) => {
-      if (guardCollaborativeWrite()) return;
       e.preventDefault();
+      e.stopPropagation();
+      if (guardCollaborativeWrite()) {
+        dragCounter.current = 0;
+        setIsDraggingOver(false);
+        return;
+      }
       let data = e.dataTransfer.getData('application/json');
       if (!data) data = e.dataTransfer.getData('text/plain');
       if (data) onDayDropProp(0, data);
@@ -729,9 +764,23 @@ export const useDiaryLogic = ({ user, onUserUpdate, onDayDropProp }: UseDiaryLog
     [onDayDropProp, guardCollaborativeWrite],
   );
 
+  const handleGuardedDrop = useCallback(
+    (dayIndex: number, data: string, targetTime?: string) => {
+      if (guardCollaborativeWrite()) return;
+      onDayDropProp(dayIndex, data, targetTime);
+    },
+    [guardCollaborativeWrite, onDayDropProp],
+  );
+
   const handleDayDrop = useCallback(
     (e: React.DragEvent, idx: number, time?: string) => {
-      if (guardCollaborativeWrite()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (guardCollaborativeWrite()) {
+        dragCounter.current = 0;
+        setIsDraggingOver(false);
+        return;
+      }
       let dataStr = e.dataTransfer.getData('application/json');
       if (!dataStr) dataStr = e.dataTransfer.getData('text/plain');
 
@@ -798,7 +847,7 @@ export const useDiaryLogic = ({ user, onUserUpdate, onDayDropProp }: UseDiaryLog
 
     // Setters
     setters: {
-      setItinerary,
+      setItinerary: setItineraryGuarded,
       setEditingTimeId,
       setColorPickerOpen,
       setIconPickerOpen,
@@ -839,6 +888,7 @@ export const useDiaryLogic = ({ user, onUserUpdate, onDayDropProp }: UseDiaryLog
       handleDrop,
       handleContainerDrop,
       handleDayDrop,
+      handleGuardedDrop,
       onTimeChange: handleTimeChange,
       onIconSelect: handleIconSelect,
       onTransportSelect: handleTransportSelect,

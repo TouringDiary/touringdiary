@@ -1,5 +1,6 @@
 -- Sicurezza: lettura e scrittura di global_settings, trigger dei ruoli privilegiati.
--- Preparata il 2026-10-16. Non applicata in questa attività.
+-- Preparata il 2026-10-16. Applicata sul remoto (SQL Editor + migration repair);
+-- conferma catalogo: AI_AUDIT_PARTNER_INTEGRATIONS_ADMIN_SECURITY.md rev. 14.
 -- Catalogo di riferimento: revisione 9 di AI_AUDIT_PARTNER_INTEGRATIONS_ADMIN_SECURITY.md.
     -- Non modifica is_td_admin, is_admin_all, is_service_role, i grant, né i valori delle righe.
     -- Non aggiunge policy su profiles.

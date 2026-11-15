@@ -1,6 +1,12 @@
 import { Footprints, PlusCircle, Sparkles } from 'lucide-react';
+import { useLayoutEffect, useRef, useState } from 'react';
+import { QuoteText } from '@/components/common/QuoteText';
 import { useMobileCompact } from '@/hooks/ui/useMobileCompact';
+import { DIARY_QUOTE_ROW_REM, quoteBlockRows } from '@/utils/quoteText';
 import { useDynamicContent } from '../../../hooks/useDynamicContent';
+
+const DIARY_QUOTE_FALLBACK =
+  'Ogni viaggio lo vivi tre volte:\nquando lo sogni, quando lo vivi e quando lo ricordi.';
 
 interface DiaryEmptyStateProps {
   isDraggingOver?: boolean;
@@ -21,6 +27,30 @@ export const DiaryEmptyState = ({ isDraggingOver }: DiaryEmptyStateProps) => {
   const quoteConfig = useDynamicContent('diary_quote', isMobile);
   const ctaConfig = useDynamicContent('diary_cta', isMobile);
   const footerConfig = useDynamicContent('diary_footer', isMobile);
+  const quoteText = quoteConfig.text || DIARY_QUOTE_FALLBACK;
+  const quoteRef = useRef<HTMLHeadingElement>(null);
+  const [quoteRows, setQuoteRows] = useState(() => quoteBlockRows(quoteText));
+
+  useLayoutEffect(() => {
+    const node = quoteRef.current;
+    if (!node) return;
+
+    const measure = () => {
+      const rootSize = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+      const fallbackRowPx = DIARY_QUOTE_ROW_REM * (Number.isFinite(rootSize) ? rootSize : 16);
+      const parsedLine = Number.parseFloat(getComputedStyle(node).lineHeight);
+      const rowPx = Number.isFinite(parsedLine) && parsedLine > 0 ? parsedLine : fallbackRowPx;
+      const wrappedRows = Math.ceil(node.scrollHeight / rowPx - 0.01);
+      const next = Math.max(quoteBlockRows(quoteText), wrappedRows);
+      setQuoteRows((current) => (current === next ? current : next));
+    };
+
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    if (node.parentElement) observer.observe(node.parentElement);
+    return () => observer.disconnect();
+  }, [quoteText]);
 
   return (
     <div className="min-h-full flex flex-col items-center pointer-events-none select-none w-full pb-8">
@@ -44,12 +74,17 @@ export const DiaryEmptyState = ({ isDraggingOver }: DiaryEmptyStateProps) => {
       {/* 3. SPAZIO (1 RIGA) */}
       <div className={ROW_H}></div>
 
-      {/* 4. QUOTE (2 RIGHE) */}
-      {/* Forziamo 2 righe per accomodare testi lunghi mantenendo l'allineamento */}
-      <div className={`${DOUBLE_ROW} ${CENTERED_ROW} px-4 text-center items-end pb-2`}>
-        <h3 className={`${quoteConfig.style} leading-none whitespace-pre-line`}>
-          {quoteConfig.text ||
-            'Ogni viaggio lo vivi tre volte:\nquando lo sogni, quando lo vivi e quando lo ricordi.'}
+      {/* 4. QUOTE — multipli di 1,75rem. Le righe includono a capo e wrapping reale. */}
+      <div
+        className={`${CENTERED_ROW} px-4 text-center items-end`}
+        style={{ height: `${quoteRows * DIARY_QUOTE_ROW_REM}rem` }}
+      >
+        <h3
+          ref={quoteRef}
+          className={`${quoteConfig.style} w-full whitespace-pre-line text-center`}
+          style={{ lineHeight: `${DIARY_QUOTE_ROW_REM}rem` }}
+        >
+          <QuoteText text={quoteText} />
         </h3>
       </div>
 

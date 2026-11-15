@@ -1,13 +1,40 @@
-import type { LookupOptions } from 'node:dns';
+import type { LookupAddress, LookupOptions } from 'node:dns';
 import { lookup } from 'node:dns/promises';
 import http from 'node:http';
 import https from 'node:https';
-import { isIP } from 'node:net';
+import { isIP, type LookupFunction } from 'node:net';
 
 const BLOCKED_HOSTS = new Set(['localhost', 'localhost.localdomain', 'metadata.google.internal']);
 
-type AddressRecord = { address: string; family: number };
-type LookupCallback = (err: NodeJS.ErrnoException | null, address: string, family: number) => void;
+type AddressRecord = LookupAddress;
+
+/** Argomento callback di `net.LookupFunction` (stesso contratto di `https.request` / `http.request`). */
+type LookupResultCallback = Parameters<LookupFunction>[2];
+
+/**
+ * Completa la callback DNS nel formato richiesto da Node:
+ * - `options.all === true` → `(err, LookupAddress[])`
+ * - altrimenti → `(err, address, family)`
+ */
+function finishLookup(
+  options: LookupOptions,
+  callback: LookupResultCallback,
+  result: { error: NodeJS.ErrnoException } | { record: AddressRecord },
+): void {
+  if ('error' in result) {
+    if (options.all === true) {
+      callback(result.error, []);
+      return;
+    }
+    callback(result.error, '', 4);
+    return;
+  }
+  if (options.all === true) {
+    callback(null, [result.record]);
+    return;
+  }
+  callback(null, result.record.address, result.record.family);
+}
 
 function blockedAddressError(): NodeJS.ErrnoException {
   const error: NodeJS.ErrnoException = new Error('indirizzo non pubblico');
@@ -129,20 +156,20 @@ export function selectPinnedAddress(records: readonly AddressRecord[]): AddressR
 
 export function createPinnedLookup(
   resolveAll: (hostname: string) => Promise<readonly AddressRecord[]>,
-): (hostname: string, options: LookupOptions, callback: LookupCallback) => void {
-  return (hostname, _options, callback) => {
+): LookupFunction {
+  return (hostname, options, callback) => {
     void resolveAll(hostname).then(
       (records) => {
         const chosen = selectPinnedAddress(records);
         if (!chosen) {
-          callback(blockedAddressError(), '', 4);
+          finishLookup(options, callback, { error: blockedAddressError() });
           return;
         }
-        callback(null, chosen.address, chosen.family);
+        finishLookup(options, callback, { record: chosen });
       },
       (error: unknown) => {
         const failure: NodeJS.ErrnoException = error instanceof Error ? error : new Error('dns');
-        callback(failure, '', 4);
+        finishLookup(options, callback, { error: failure });
       },
     );
   };

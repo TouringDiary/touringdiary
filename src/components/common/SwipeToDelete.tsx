@@ -64,6 +64,7 @@ export const SwipeToDelete: React.FC<SwipeToDeleteProps> = ({
   const [offset, setOffset] = useState(0);
   const [dragging, setDragging] = useState(false);
 
+  const offsetRef = useRef(0);
   const startX = useRef(0);
   const startY = useRef(0);
   const decided = useRef(false);
@@ -81,6 +82,7 @@ export const SwipeToDelete: React.FC<SwipeToDeleteProps> = ({
   const reset = () => {
     decided.current = false;
     horizontal.current = false;
+    offsetRef.current = 0;
     setDragging(false);
     setOffset(0);
   };
@@ -92,6 +94,7 @@ export const SwipeToDelete: React.FC<SwipeToDeleteProps> = ({
     decided.current = false;
     horizontal.current = false;
     swiped.current = false;
+    offsetRef.current = 0;
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
@@ -115,19 +118,43 @@ export const SwipeToDelete: React.FC<SwipeToDeleteProps> = ({
     }
 
     if (!horizontal.current) return;
-    setOffset(Math.max(-REVEAL_WIDTH, Math.min(0, dx)));
+    const next = Math.max(-REVEAL_WIDTH, Math.min(0, dx));
+    offsetRef.current = next;
+    setOffset(next);
   };
 
   const handlePointerUp = () => {
-    const shouldTrigger = horizontal.current && Math.abs(offset) >= REVEAL_WIDTH * TRIGGER_RATIO;
+    const shouldTrigger =
+      horizontal.current && Math.abs(offsetRef.current) >= REVEAL_WIDTH * TRIGGER_RATIO;
     reset();
     if (shouldTrigger) onDelete();
   };
 
-  // Suppress the click that the browser emits after a swipe so inner controls (e.g. Modifica /
-  // Duplica) never fire accidentally. A pure tap never sets `swiped`, so taps pass through untouched.
+  const handlePointerLeave = () => {
+    if (horizontal.current) return;
+    reset();
+  };
+
+  // pointercancel non garantisce il click sintetico. Il click dello stesso turno, se arriva,
+  // trova ancora il flag e viene ignorato; il microtask successivo lo spegne, così un click
+  // reale del mouse non resta bloccato.
+  const handlePointerCancel = () => {
+    reset();
+    if (!swiped.current) return;
+    queueMicrotask(() => {
+      swiped.current = false;
+    });
+  };
+
+  // Il click sintetico dopo un touch ha detail > 0. Tastiera e tecnologia assistiva
+  // attivano con detail 0: quel click non va mai bloccato, e sblocca un flag rimasto acceso
+  // se il browser non ha emesso il click sintetico.
   const handleClickCapture = (e: React.MouseEvent) => {
     if (!swiped.current) return;
+    if (e.detail === 0) {
+      swiped.current = false;
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     swiped.current = false;
@@ -184,12 +211,12 @@ export const SwipeToDelete: React.FC<SwipeToDeleteProps> = ({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        onPointerCancel={reset}
+        onPointerCancel={handlePointerCancel}
         // Any abnormal end of the gesture funnels into the SAME reset as pointercancel, so the drag
         // state machine (offset/dragging/decided/horizontal) can never get stuck mid-swipe. On a normal
         // release lostpointercapture fires AFTER pointerup, so the trigger logic still runs first, and
         // reset never clears `swiped` (the post-swipe click guard stays intact).
-        onPointerLeave={reset}
+        onPointerLeave={handlePointerLeave}
         onLostPointerCapture={reset}
         onClickCapture={handleClickCapture}
         className="relative"

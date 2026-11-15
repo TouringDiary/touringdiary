@@ -60,12 +60,12 @@ interface DiaryModalsProps {
     confirmDateChange: () => void;
     confirmDateShift: () => void;
     handleConfirmAddMemo: (day: number, time: string) => void;
+    handleGuardedDrop: (dayIndex: number, data: string, targetTime?: string) => void;
     /** Rimozione guida/TO/servizio dal Diario (passa da undo stack). */
     removeItem: (id: string) => void;
   };
   itinerary: Itinerary;
   days: Date[];
-  onDayDrop: (dayIndex: number, data: string, targetTime?: string) => void;
   userId?: string | null;
   isGuest?: boolean;
 }
@@ -76,7 +76,6 @@ export const DiaryModals: React.FC<DiaryModalsProps> = ({
   actions,
   itinerary,
   days,
-  onDayDrop,
   userId,
   isGuest = false,
 }) => {
@@ -110,7 +109,7 @@ export const DiaryModals: React.FC<DiaryModalsProps> = ({
           onClose={() => setters.setItemToMove(null)}
           onConfirm={(nd, nt, forceSwap) => {
             if (state.itemToMove) {
-              onDayDrop(
+              actions.handleGuardedDrop(
                 nd,
                 JSON.stringify({ type: 'MOVE_ITEM', id: state.itemToMove.id, forceSwap }),
                 nt,

@@ -1,5 +1,13 @@
 import { CheckCircle, RefreshCw, Trophy } from 'lucide-react';
-import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { CollaborationLiveBar } from '@/components/collaboration/live/CollaborationLiveBar';
 import { CollaborationLockBanner } from '@/components/collaboration/live/CollaborationLockBanner';
 import { DeleteConfirmationModal } from '@/components/common/DeleteConfirmationModal';
@@ -18,6 +26,7 @@ import { useDiaryPoiCatalogUpdatePrompt } from '@/hooks/useDiaryPoiCatalogUpdate
 import { useResourcePermission } from '@/hooks/useResourcePermission';
 import { fetchDiariesByIds } from '@/services/community/itineraryService';
 import type { CitySummary, PointOfInterest, User } from '@/types';
+import { formatCivilDate } from '@/utils/civilDate';
 import { getDaysArray } from '@/utils/common';
 import { isDiaryPersisted } from '@/utils/suitcaseAssociation';
 import { DiaryEmptyState } from './DiaryEmptyState';
@@ -30,6 +39,27 @@ import { SuitcaseToast } from './packing_list/SuitcaseFloatingPanel/components/S
 const DiaryNotesPanel = React.lazy(() =>
   import('./notes/DiaryNotesPanel').then((module) => ({ default: module.DiaryNotesPanel })),
 );
+
+function isDiaryNotesEditorTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest('[data-diary-notes-editor]') !== null;
+}
+
+function isTextEntryTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  if (
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement
+  ) {
+    return true;
+  }
+  let node: Element | null = target;
+  while (node) {
+    if (node instanceof HTMLElement && node.isContentEditable) return true;
+    node = node.parentElement;
+  }
+  return false;
+}
 
 interface TravelDiaryProps {
   user: User;
@@ -48,33 +78,61 @@ export const TravelDiary = (props: TravelDiaryProps) => {
   // Il save cloud crea/collega il Viaggio via `saveUserDraft` — non trattare `itinerary.id` come patrimonio.
   const { itinerary, savedProjects, loadProject } = useItinerary();
   const isGuest = props.user.role === 'guest';
-  const { permission } = useResourcePermission(
+  const {
+    permission,
+    isLoading: permissionLoading,
+    hasError: permissionError,
+  } = useResourcePermission(
     itinerary.id ? 'diary' : null,
     itinerary.id ?? null,
     isGuest ? null : props.user.id,
   );
-  const canModify = permission?.capabilities.canModifyContent ?? true;
+  const permissionRequired = Boolean(itinerary.id) && !isGuest;
+  const canModify = !permissionRequired
+    ? true
+    : permissionLoading || permissionError
+      ? false
+      : permission?.capabilities.canModifyContent === true;
   const isPersisted = isDiaryPersisted(itinerary, savedProjects);
   const [wantsEdit, setWantsEdit] = useState(true);
+  const diaryIdRef = useRef(itinerary.id);
+  const currentDiaryIdRef = useRef(itinerary.id);
+  const remoteRefreshSeqRef = useRef(0);
+  useLayoutEffect(() => {
+    currentDiaryIdRef.current = itinerary.id;
+    remoteRefreshSeqRef.current += 1;
+  }, [itinerary.id]);
+  // Un diario diverso riparte in modifica. Sullo stesso diario, l'uscita dalla modifica resta valida.
+  useEffect(() => {
+    if (diaryIdRef.current === itinerary.id) return;
+    diaryIdRef.current = itinerary.id;
+    setWantsEdit(true);
+  }, [itinerary.id]);
   const autoSaveRef = useRef<() => Promise<void>>(async () => undefined);
   const isDirtyRef = useRef(false);
 
-  useEffect(() => {
-    setWantsEdit(true);
-  }, [itinerary.id]);
-
   const handleRemoteRefresh = useCallback(async () => {
-    if (!itinerary.id || isDirtyRef.current) return;
-    const diaries = await fetchDiariesByIds([itinerary.id]);
-    if (diaries[0]) {
-      loadProject(diaries[0]);
+    const requestedId = currentDiaryIdRef.current;
+    if (!requestedId || isDirtyRef.current) return;
+    const requestSeq = remoteRefreshSeqRef.current + 1;
+    remoteRefreshSeqRef.current = requestSeq;
+    let refreshed: Awaited<ReturnType<typeof fetchDiariesByIds>>[number] | undefined;
+    try {
+      const diaries = await fetchDiariesByIds([requestedId]);
+      refreshed = diaries.find((diary) => diary.id === requestedId);
+    } catch {
+      return;
     }
-  }, [itinerary.id, loadProject]);
+    if (requestSeq !== remoteRefreshSeqRef.current) return;
+    if (currentDiaryIdRef.current !== requestedId) return;
+    if (isDirtyRef.current || !refreshed || refreshed.id !== requestedId) return;
+    loadProject(refreshed);
+  }, [loadProject]);
 
   return (
     <CollaborationLiveProvider
       kind="diary"
-      resourceId={itinerary.id ?? null}
+      resourceId={isPersisted ? (itinerary.id ?? null) : null}
       resourceTitle={itinerary.name}
       userId={isGuest ? null : props.user.id}
       userDisplayName={props.user.name ?? 'Utente'}
@@ -92,6 +150,7 @@ export const TravelDiary = (props: TravelDiaryProps) => {
         isDirtyRef={isDirtyRef}
         wantsEdit={wantsEdit}
         onRetryEdit={() => setWantsEdit(true)}
+        contentWritesAllowed={canModify}
       />
     </CollaborationLiveProvider>
   );
@@ -102,6 +161,7 @@ interface TravelDiaryContentProps extends TravelDiaryProps {
   isDirtyRef: React.MutableRefObject<boolean>;
   wantsEdit: boolean;
   onRetryEdit: () => void;
+  contentWritesAllowed: boolean;
 }
 
 const TravelDiaryContent = ({
@@ -117,14 +177,20 @@ const TravelDiaryContent = ({
   autoSaveRef,
   isDirtyRef,
   onRetryEdit,
+  contentWritesAllowed,
 }: TravelDiaryContentProps) => {
   const { itinerary, savedProjects, highlightDates, highlightedItemId, state, setters, actions } =
-    useDiaryLogic({ user, onUserUpdate, onDayDropProp: onDayDrop });
+    useDiaryLogic({
+      user,
+      onUserUpdate,
+      onDayDropProp: onDayDrop,
+      contentWritesAllowed,
+    });
   const rewardsEnabled = useAreRewardsEnabled();
 
   const collaborationLive = useCollaborationLive();
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     autoSaveRef.current = async () => {
       if (state.documentSave.needsNameForSave()) return;
       await state.documentSave.save();
@@ -132,27 +198,31 @@ const TravelDiaryContent = ({
   }, [autoSaveRef, state.documentSave]);
 
   // documentSave.isDirty è già phaseHasUnsavedChanges(phase) in useDiaryDocumentSave (include saving).
-  isDirtyRef.current = state.documentSave.isDirty;
-
-  const { setItinerary } = useItinerary();
+  useLayoutEffect(() => {
+    isDirtyRef.current = state.documentSave.isDirty;
+  }, [isDirtyRef, state.documentSave.isDirty]);
 
   const poiCatalogUpdate = useDiaryPoiCatalogUpdatePrompt({
     itinerary,
     savedProjects,
-    setItinerary,
+    setItinerary: setters.setItinerary,
   });
 
   const { openModal } = useModal();
   const { overlayKind, workspaceId } = useFocusMode();
 
-  const dayRefs = useRef<{ [key: number]: HTMLDivElement | null }>({});
-  const itemRefs = useRef<{ [key: string]: HTMLDivElement | null }>({});
+  const itemRefs = useRef<{ [key: string]: HTMLElement | null }>({});
   const containerRef = useRef<HTMLDivElement>(null);
-  const scrollAreaRef = useRef<HTMLDivElement>(null);
+  const scrollAreaRef = useRef<HTMLElement>(null);
   const notesScrollTopRef = useRef(0);
+  const diaryScrollTopRef = useRef(0);
+  const ignoreScrollRef = useRef(false);
   const wasNotesTabRef = useRef(false);
 
   const isNotesActive = isNotesTab(state.activeTab);
+  if (wasNotesTabRef.current !== isNotesActive) {
+    ignoreScrollRef.current = true;
+  }
   // Montato al primo accesso al TAB NOTE e mai riportato a false: evita lo smontaggio
   // dell'editor Tiptap/ProseMirror così cursore, selezione e scroll interno restano intatti.
   const [notesPanelMounted, setNotesPanelMounted] = useState(false);
@@ -165,26 +235,77 @@ const TravelDiaryContent = ({
 
   useEffect(() => {
     const scrollEl = scrollAreaRef.current;
-    let frameId: number | undefined;
-
-    if (wasNotesTabRef.current && !isNotesActive && scrollEl) {
-      notesScrollTopRef.current = scrollEl.scrollTop;
-    }
-
-    if (!wasNotesTabRef.current && isNotesActive && scrollEl) {
-      frameId = requestAnimationFrame(() => {
-        scrollEl.scrollTop = notesScrollTopRef.current;
-      });
-    }
-
-    wasNotesTabRef.current = isNotesActive;
-
-    return () => {
-      if (frameId !== undefined) cancelAnimationFrame(frameId);
+    if (!scrollEl) return;
+    const rememberScroll = () => {
+      if (ignoreScrollRef.current) return;
+      if (wasNotesTabRef.current) notesScrollTopRef.current = scrollEl.scrollTop;
+      else diaryScrollTopRef.current = scrollEl.scrollTop;
     };
+    scrollEl.addEventListener('scroll', rememberScroll, { passive: true });
+    return () => scrollEl.removeEventListener('scroll', rememberScroll);
+  }, []);
+
+  useLayoutEffect(() => {
+    const scrollEl = scrollAreaRef.current;
+    if (wasNotesTabRef.current !== isNotesActive && scrollEl) {
+      scrollEl.scrollTop = isNotesActive ? notesScrollTopRef.current : diaryScrollTopRef.current;
+    }
+    wasNotesTabRef.current = isNotesActive;
+    ignoreScrollRef.current = false;
   }, [isNotesActive]);
 
-  const minDateStr = new Date().toISOString().split('T')[0];
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+
+    const keepFocusedFieldVisible = () => {
+      const scrollRoot = scrollAreaRef.current;
+      const active = document.activeElement;
+      if (!scrollRoot || !(active instanceof HTMLElement) || !scrollRoot.contains(active)) return;
+      const editable =
+        active instanceof HTMLInputElement ||
+        active instanceof HTMLTextAreaElement ||
+        active.isContentEditable;
+      if (!editable) return;
+
+      const viewTop = viewport.offsetTop;
+      const viewBottom = viewTop + viewport.height;
+      let node: HTMLElement | null = active.parentElement;
+      while (node && scrollRoot.contains(node)) {
+        if (node.scrollHeight > node.clientHeight + 1) {
+          const rect = active.getBoundingClientRect();
+          const bounds = node.getBoundingClientRect();
+          const visibleTop = Math.max(bounds.top, viewTop);
+          const visibleBottom = Math.min(bounds.bottom, viewBottom);
+          const overlaps =
+            rect.bottom > visibleBottom
+              ? rect.bottom - visibleBottom
+              : rect.top < visibleTop
+                ? visibleTop - rect.top
+                : 0;
+          if (overlaps > 0) {
+            node.scrollTop += rect.bottom > visibleBottom ? overlaps : -overlaps;
+            const nextRect = active.getBoundingClientRect();
+            const nextBounds = node.getBoundingClientRect();
+            const nextTop = Math.max(nextBounds.top, viewTop);
+            const nextBottom = Math.min(nextBounds.bottom, viewBottom);
+            if (nextRect.top >= nextTop && nextRect.bottom <= nextBottom) break;
+          }
+        }
+        if (node === scrollRoot) break;
+        node = node.parentElement;
+      }
+    };
+
+    viewport.addEventListener('resize', keepFocusedFieldVisible);
+    viewport.addEventListener('scroll', keepFocusedFieldVisible);
+    return () => {
+      viewport.removeEventListener('resize', keepFocusedFieldVisible);
+      viewport.removeEventListener('scroll', keepFocusedFieldVisible);
+    };
+  }, []);
+
+  const minDateStr = formatCivilDate(new Date());
 
   const days = useMemo(() => {
     if (!itinerary.startDate || !itinerary.endDate) return [];
@@ -219,13 +340,11 @@ const TravelDiaryContent = ({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!diaryHandlesKeyboardShortcuts({ overlayKind, workspaceId })) return;
 
-      const target = e.target as HTMLElement;
+      const target = e.target;
       const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
       const cmdOrCtrl = isMac ? e.metaKey : e.ctrlKey;
-      const inDiaryNotesEditor = target.closest('[data-diary-notes-editor]') !== null;
-      const isNativeEditableTarget =
-        ['INPUT', 'TEXTAREA'].includes(target.tagName) ||
-        (target.isContentEditable && !inDiaryNotesEditor);
+      const isNativeEditableTarget = isTextEntryTarget(target);
+      const inDiaryNotesEditor = isDiaryNotesEditorTarget(target);
 
       const isUndo = cmdOrCtrl && e.key.toLowerCase() === 'z' && !e.shiftKey;
       const isRedo =
@@ -233,14 +352,14 @@ const TravelDiaryContent = ({
         (isMac && cmdOrCtrl && e.shiftKey && e.key.toLowerCase() === 'z');
 
       if (isUndo || isRedo) {
-        if (isNativeEditableTarget) return;
+        if (inDiaryNotesEditor || isNativeEditableTarget) return;
         e.preventDefault();
         if (isUndo) setters.performUndo();
         else setters.performRedo();
         return;
       }
 
-      if (isNativeEditableTarget) return;
+      if (inDiaryNotesEditor || isNativeEditableTarget) return;
     };
 
     window.addEventListener('keydown', handleKeyDown);
@@ -262,7 +381,6 @@ const TravelDiaryContent = ({
         actions={actions}
         itinerary={itinerary}
         days={days}
-        onDayDrop={onDayDrop}
         userId={user.id}
         isGuest={user.role === 'guest'}
       />
@@ -349,19 +467,22 @@ const TravelDiaryContent = ({
         days={days}
         minDateStr={minDateStr}
         onSetName={(name) => {
-          if (state.collaborationReadOnly) return;
           setters.setItinerary((prev) => ({ ...prev, name }));
         }}
         onDateChange={actions.handleDateChange}
         onLoadProject={actions.loadProject}
         onSave={() => {
+          if (!contentWritesAllowed || state.collaborationReadOnly) return;
           if (state.documentSave.needsNameForSave()) {
             setters.setSaveAsModalOpen(true);
           } else {
-            void state.documentSave.save();
+            void actions.saveProject();
           }
         }}
-        onSaveAs={() => setters.setSaveAsModalOpen(true)}
+        onSaveAs={() => {
+          if (!contentWritesAllowed || state.collaborationReadOnly) return;
+          setters.setSaveAsModalOpen(true);
+        }}
         savePhase={state.documentSave.phase}
         lastSavedAt={state.documentSave.lastSavedAt}
         lastSaveError={state.documentSave.lastError}
@@ -387,8 +508,9 @@ const TravelDiaryContent = ({
         canRedo={state.canRedo}
       />
 
-      <div
+      <section
         ref={scrollAreaRef}
+        aria-label="Diario di viaggio"
         className="flex-1 min-h-0 min-w-0 w-full overflow-y-auto relative diary-grid-bg transition-colors duration-300 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:'none'] [scrollbar-width:none]"
         onDragEnter={actions.handleDragEnter}
         onDragLeave={actions.handleDragLeave}
@@ -401,12 +523,13 @@ const TravelDiaryContent = ({
               // Montato una sola volta (preserva editor/focus); `hidden` è solo CSS —
               // nessun observer o polling aggiuntivo: Tiptap resta idle finché non c'è input.
               <div
-                className={`w-full min-w-0 h-full flex flex-col min-h-0 max-w-full md:max-w-5xl md:mx-auto select-text ${isNotesActive ? '' : 'hidden'}`}
+                className={`w-full min-w-0 h-full min-h-0 max-w-full md:max-w-5xl md:mx-auto select-text ${isNotesActive ? 'flex flex-col' : 'hidden'}`}
                 aria-hidden={!isNotesActive}
               >
                 <Suspense fallback={null}>
                   <DiaryNotesPanel
                     isActive={isNotesActive}
+                    permissionReadOnly={!contentWritesAllowed}
                     notesState={itinerary.diaryNotes}
                     onNotesStateChange={actions.handleDiaryNotesChange}
                   />
@@ -424,7 +547,6 @@ const TravelDiaryContent = ({
                 iconPickerOpen={state.iconPickerOpen}
                 colorPickerOpen={state.colorPickerOpen}
                 isMobile={state.isMobile}
-                dayRefs={dayRefs}
                 itemRefs={itemRefs}
                 onCityClick={onCityClick}
                 onAddNote={actions.handleAddNote}
@@ -451,15 +573,16 @@ const TravelDiaryContent = ({
             )}
           </>
         ) : (
-          <div
+          <section
+            aria-label="Diario vuoto"
             className={`h-full transition-colors duration-300 ${state.isDraggingOver ? 'bg-indigo-50/20' : ''}`}
             onDragOver={(e) => e.preventDefault()}
             onDrop={actions.handleContainerDrop}
           >
             <DiaryEmptyState isDraggingOver={state.isDraggingOver} />
-          </div>
+          </section>
         )}
-      </div>
+      </section>
     </div>
   );
 };

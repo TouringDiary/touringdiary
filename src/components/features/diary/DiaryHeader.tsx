@@ -99,6 +99,25 @@ function getSaveBadgeLabel(
 
 const SYNCED_LABEL_DURATION_MS = 5000;
 
+function saveBadgeAccessibleName(
+  phase: DocumentSavePhase,
+  lastSavedAt: number | null,
+  lastError: string | null,
+): string {
+  switch (phase) {
+    case 'error':
+      return lastError?.trim() || 'Errore di salvataggio';
+    case 'saving':
+      return 'Salvataggio in corso';
+    case 'dirty':
+      return 'Modifiche da salvare';
+    case 'synced':
+      return lastSavedAt ? `Salvato alle ${formatItalianTimeWithSeconds(lastSavedAt)}` : 'Salvato';
+    default:
+      return 'Stato del salvataggio';
+  }
+}
+
 const DiaryHeaderSaveBadge: React.FC<{
   documentId: string | null;
   phase: DocumentSavePhase;
@@ -112,27 +131,35 @@ const DiaryHeaderSaveBadge: React.FC<{
   const [showSyncedLabel, setShowSyncedLabel] = useState(false);
   const prevLastSavedAtRef = useRef(lastSavedAt);
   const prevDocumentIdRef = useRef(documentId);
+  const syncedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    if (lastSavedAt == null) return;
-    if (prevLastSavedAtRef.current === lastSavedAt) return;
-
-    prevLastSavedAtRef.current = lastSavedAt;
-    setShowSyncedLabel(true);
-    const timer = setTimeout(() => setShowSyncedLabel(false), SYNCED_LABEL_DURATION_MS);
-    return () => clearTimeout(timer);
-  }, [lastSavedAt]);
+    return () => {
+      if (syncedTimerRef.current) clearTimeout(syncedTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
-    if (prevDocumentIdRef.current === documentId) return;
-    prevDocumentIdRef.current = documentId;
-    if (phase !== 'synced' || lastSavedAt == null) return;
+    const documentChanged = prevDocumentIdRef.current !== documentId;
+    if (documentChanged) prevDocumentIdRef.current = documentId;
 
+    if (lastSavedAt == null) {
+      prevLastSavedAtRef.current = null;
+      if (documentChanged) setShowSyncedLabel(false);
+      return;
+    }
+
+    const stampChanged = prevLastSavedAtRef.current !== lastSavedAt;
     prevLastSavedAtRef.current = lastSavedAt;
+    if ((!stampChanged && !documentChanged) || phase !== 'synced') return;
+
+    if (syncedTimerRef.current) clearTimeout(syncedTimerRef.current);
     setShowSyncedLabel(true);
-    const timer = setTimeout(() => setShowSyncedLabel(false), SYNCED_LABEL_DURATION_MS);
-    return () => clearTimeout(timer);
-  }, [documentId, phase, lastSavedAt]);
+    syncedTimerRef.current = setTimeout(() => {
+      syncedTimerRef.current = null;
+      setShowSyncedLabel(false);
+    }, SYNCED_LABEL_DURATION_MS);
+  }, [documentId, lastSavedAt, phase]);
 
   // Guest: alert giallo solo quando c'è necessità di salvare.
   // Preferisce phase del controller; con controller disabled (guest) usa guestSaveRelevant.
@@ -183,7 +210,7 @@ const DiaryHeaderSaveBadge: React.FC<{
       role="status"
       aria-live="polite"
       title={tooltip}
-      aria-label={tooltip ?? (showLabel ? badgeLabel : undefined)}
+      aria-label={saveBadgeAccessibleName(phase, lastSavedAt, lastError)}
     >
       <span className="relative inline-flex" aria-hidden>
         <Cloud className={`w-4 h-4 ${isError ? 'text-rose-300' : 'text-slate-400'}`} />
@@ -275,7 +302,7 @@ export const DiaryHeader: React.FC<DiaryHeaderProps> = ({
 
   const titleConfig = useDynamicContent('diary_title', isMobile);
 
-  const tabsContainerRef = useRef<HTMLDivElement>(null);
+  const tabsContainerRef = useRef<HTMLDivElement | null>(null);
   const loadMenuRef = useRef<HTMLDivElement>(null);
   const shareMenuRef = useRef<HTMLDivElement>(null);
 
@@ -384,9 +411,12 @@ export const DiaryHeader: React.FC<DiaryHeaderProps> = ({
   // Menu click-outside: handled by AnchoredPopover in DiaryHeaderProjectInput (portaled).
 
   const syncBadgeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const headerMountedRef = useRef(true);
 
   useEffect(() => {
+    headerMountedRef.current = true;
     return () => {
+      headerMountedRef.current = false;
       if (syncBadgeTimeoutRef.current) {
         clearTimeout(syncBadgeTimeoutRef.current);
         syncBadgeTimeoutRef.current = null;
@@ -406,12 +436,15 @@ export const DiaryHeader: React.FC<DiaryHeaderProps> = ({
       }
       void syncCloudDrafts()
         .then(() => {
+          if (!headerMountedRef.current) return;
           syncBadgeTimeoutRef.current = setTimeout(() => {
+            if (!headerMountedRef.current) return;
             setIsSyncing(false);
             syncBadgeTimeoutRef.current = null;
           }, 500);
         })
         .catch(() => {
+          if (!headerMountedRef.current) return;
           setIsSyncing(false);
         });
     }
@@ -656,6 +689,7 @@ export const DiaryHeader: React.FC<DiaryHeaderProps> = ({
             activeTab={activeTab}
             setActiveTab={setActiveTab}
             tabsContainerRef={tabsContainerRef}
+            dayStyles={itinerary.dayStyles}
           />
         )}
       </div>

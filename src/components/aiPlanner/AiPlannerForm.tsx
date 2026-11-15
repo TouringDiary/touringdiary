@@ -7,15 +7,14 @@ import {
   Coffee,
   Crown,
   Flag,
-  Hash,
   Lightbulb,
   Loader2,
-  MapPin,
   Navigation,
   Sparkles,
 } from 'lucide-react';
-import { useRef, useState } from 'react';
-import { type AiSessionState, useAiPlanner } from '@/context/AiPlannerContext';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { PlannerDestinationField } from '@/components/aiPlanner/PlannerDestinationField';
+import { type AiTravelStyle, useAiPlanner } from '@/context/AiPlannerContext';
 import { useModal } from '@/context/ModalContext';
 import { usePlatformControl } from '@/context/PlatformControlContext';
 import { useUser } from '@/context/UserContext';
@@ -28,6 +27,7 @@ import { resizeDailyLogistics } from '../../services/ai/dailyLogistics';
 import { getCachedSetting, SETTINGS_KEYS } from '../../services/settingsService';
 import { addCivilDays, formatCivilDate } from '../../utils/civilDate';
 import { AiRuntimeBanner } from '../ai/AiRuntimeBanner';
+import { isAiTravelStyle, sessionTravelStyles } from './sessionTravelStyles';
 
 interface Props {
   onGenerate: () => void;
@@ -48,6 +48,238 @@ const FALLBACK_STYLES: TravelStyleOption[] = [
 ];
 
 const DISTANCE_STEPS = [2, 5, 10, 15, 20, 25, 30];
+const MIN_TRIP_DAYS = 1;
+const MAX_TRIP_DAYS = 30;
+const PRESET_TRIP_DAYS = [1, 2, 3, 4, 5, 6, 7] as const;
+
+/** Accept only plain non-negative integer strings (rejects decimals / scientific / signs). */
+function parseStrictTripDaysInput(raw: string): number | null {
+  if (!/^\d+$/.test(raw)) return null;
+  const val = Number(raw);
+  if (!Number.isInteger(val)) return null;
+  return val;
+}
+
+type DailyLogisticsEditableField = Exclude<keyof DailyLogistics, 'dayIndex'>;
+
+type DailyLogisticsAlignDefaults = {
+  startLocation: string;
+  endLocation: string;
+  startTime: string;
+  endTime: string;
+};
+
+/** Shape guard — never read dayIndex/fields before this passes. */
+function isValidDailyLogisticsShape(row: unknown): row is DailyLogistics {
+  if (row == null || typeof row !== 'object' || Array.isArray(row)) return false;
+  const candidate = row as Record<string, unknown>;
+  return (
+    Number.isSafeInteger(candidate.dayIndex) &&
+    typeof candidate.start === 'string' &&
+    typeof candidate.end === 'string' &&
+    typeof candidate.startTime === 'string' &&
+    typeof candidate.endTime === 'string'
+  );
+}
+
+/** True when `row` is a full logistics object for the given day index (render-safe). */
+function isRenderableDailyLogisticsRow(
+  row: DailyLogistics | null | undefined,
+  dayIndex: number,
+): row is DailyLogistics {
+  return isValidDailyLogisticsShape(row) && row.dayIndex === dayIndex;
+}
+
+function dailyLogisticsContentEqual(a: DailyLogistics, b: DailyLogistics): boolean {
+  return (
+    a.start === b.start && a.end === b.end && a.startTime === b.startTime && a.endTime === b.endTime
+  );
+}
+
+/**
+ * Dense 0..days-1 check. Do not use Array.every — it skips holes in sparse arrays.
+ */
+function isCoherentDailyLogisticsRows(rows: readonly DailyLogistics[], days: number): boolean {
+  if (!Array.isArray(rows) || rows.length !== days) return false;
+  for (let dayIndex = 0; dayIndex < days; dayIndex++) {
+    if (!isRenderableDailyLogisticsRow(rows[dayIndex], dayIndex)) return false;
+  }
+  return true;
+}
+
+/**
+ * Align logistics by dayIndex for spans above the shared resize helper's 1–7 contract.
+ * Duplicate dayIndex with identical content collapses to one row; discordant duplicates
+ * are fail-closed (index rebuilt from defaults — no arbitrary first-wins keep).
+ * Non-arrays, sparse slots, null/undefined and malformed rows are skipped — never kept as valid.
+ */
+function alignDailyLogisticsByDayIndex(
+  existing: unknown,
+  daysCount: number,
+  defaults: DailyLogisticsAlignDefaults,
+): DailyLogistics[] {
+  if (!Number.isInteger(daysCount) || daysCount < MIN_TRIP_DAYS || daysCount > MAX_TRIP_DAYS) {
+    return [];
+  }
+  const source: readonly unknown[] = Array.isArray(existing) ? existing : [];
+  const byIndex = new Map<number, DailyLogistics>();
+  const conflictedIndexes = new Set<number>();
+  // Index loop — for…of / every skip holes in sparse arrays.
+  for (let i = 0; i < source.length; i++) {
+    const day = source[i];
+    if (!isValidDailyLogisticsShape(day)) continue;
+    if (day.dayIndex < 0 || day.dayIndex >= daysCount) continue;
+    if (conflictedIndexes.has(day.dayIndex)) continue;
+    const normalized: DailyLogistics = {
+      dayIndex: day.dayIndex,
+      start: day.start,
+      end: day.end,
+      startTime: day.startTime,
+      endTime: day.endTime,
+    };
+    const prior = byIndex.get(day.dayIndex);
+    if (!prior) {
+      byIndex.set(day.dayIndex, normalized);
+      continue;
+    }
+    if (!dailyLogisticsContentEqual(prior, normalized)) {
+      byIndex.delete(day.dayIndex);
+      conflictedIndexes.add(day.dayIndex);
+    }
+  }
+  const next: DailyLogistics[] = [];
+  let nextStart = defaults.startLocation;
+  for (let dayIndex = 0; dayIndex < daysCount; dayIndex++) {
+    const current = byIndex.get(dayIndex);
+    if (current) {
+      next.push(current);
+      nextStart = current.end;
+      continue;
+    }
+    const created: DailyLogistics = {
+      dayIndex,
+      start: nextStart,
+      end: defaults.endLocation,
+      startTime: defaults.startTime,
+      endTime: defaults.endTime,
+    };
+    next.push(created);
+    nextStart = created.end;
+  }
+  if (!isCoherentDailyLogisticsRows(next, daysCount)) {
+    // Valid daysCount must always yield a dense coherent list. Retry from defaults only once.
+    if (source.length === 0) {
+      throw new Error(
+        'alignDailyLogisticsByDayIndex: failed to build a coherent logistics list from defaults',
+      );
+    }
+    return alignDailyLogisticsByDayIndex([], daysCount, defaults);
+  }
+  return next;
+}
+
+/**
+ * Prefer resize (1–7) when input is resize-safe; otherwise defensive align.
+ * Never returns a non-coherent list. Re-throws unexpected resize errors (non-RangeError).
+ */
+function rebuildDailyLogisticsForDays(
+  existing: readonly DailyLogistics[],
+  daysCount: number,
+  defaults: DailyLogisticsAlignDefaults,
+): DailyLogistics[] {
+  if (!Number.isInteger(daysCount) || daysCount < MIN_TRIP_DAYS || daysCount > MAX_TRIP_DAYS) {
+    return [];
+  }
+  if (daysCount <= 7) {
+    const forResize: DailyLogistics[] = [];
+    const seenIndexes = new Set<number>();
+    let resizeSafe = Array.isArray(existing);
+    if (resizeSafe) {
+      for (let i = 0; i < existing.length; i++) {
+        // Sparse holes are skipped by resize's for…of; explicit null/junk must not reach it.
+        if (!(i in existing)) continue;
+        const row = existing[i];
+        if (!isValidDailyLogisticsShape(row) || row.dayIndex < 0) {
+          resizeSafe = false;
+          break;
+        }
+        if (seenIndexes.has(row.dayIndex)) {
+          resizeSafe = false;
+          break;
+        }
+        seenIndexes.add(row.dayIndex);
+        forResize.push({
+          dayIndex: row.dayIndex,
+          start: row.start,
+          end: row.end,
+          startTime: row.startTime,
+          endTime: row.endTime,
+        });
+      }
+    }
+    if (resizeSafe) {
+      try {
+        const resized = resizeDailyLogistics(forResize, daysCount, defaults);
+        if (isCoherentDailyLogisticsRows(resized, daysCount)) {
+          return resized;
+        }
+      } catch (error) {
+        // Contract violations from resizeDailyLogistics are RangeError — fall back.
+        if (!(error instanceof RangeError)) {
+          throw error;
+        }
+      }
+    }
+    return alignDailyLogisticsByDayIndex(existing, daysCount, defaults);
+  }
+  return alignDailyLogisticsByDayIndex(existing, daysCount, defaults);
+}
+
+function isCivilDateString(value: string): boolean {
+  return addCivilDays(value, 0) === value;
+}
+
+/** Inclusive civil-day span (start..end). Null if invalid or end before start. */
+function civilDaysInclusive(start: string, end: string): number | null {
+  if (!isCivilDateString(start) || !isCivilDateString(end) || end < start) return null;
+  let count = 1;
+  let cursor = start;
+  while (cursor < end) {
+    const next = addCivilDays(cursor, 1);
+    if (!next) return null;
+    cursor = next;
+    count += 1;
+    if (count > MAX_TRIP_DAYS) return count;
+  }
+  return count;
+}
+
+/** Accept only AiTravelStyle ids from settings cache; dedupe; fall back to balanced. */
+function sanitizeTravelStylesConfig(raw: unknown): TravelStyleOption[] {
+  if (!Array.isArray(raw)) return FALLBACK_STYLES;
+
+  const seen = new Set<AiTravelStyle>();
+  const sanitized: TravelStyleOption[] = [];
+
+  for (const item of raw) {
+    if (item == null || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.id !== 'string' || !isAiTravelStyle(rec.id)) continue;
+    if (seen.has(rec.id)) continue;
+    seen.add(rec.id);
+
+    const option: TravelStyleOption = {
+      id: rec.id,
+      label:
+        typeof rec.label === 'string' && rec.label.trim().length > 0 ? rec.label.trim() : rec.id,
+    };
+    if (typeof rec.emoji === 'string') option.emoji = rec.emoji;
+    if (typeof rec.desc === 'string') option.desc = rec.desc;
+    sanitized.push(option);
+  }
+
+  return sanitized.length > 0 ? sanitized : FALLBACK_STYLES;
+}
 
 function openDatePicker(input: HTMLInputElement | null) {
   if (!input) return;
@@ -67,6 +299,9 @@ interface DateRangePickerProps {
   startDate: string;
   endDate: string;
   minDate: string;
+  maxEndDate?: string;
+  startInputId: string;
+  endInputId: string;
   onStartDateChange: (val: string) => void;
   onEndDateChange: (val: string) => void;
 }
@@ -74,73 +309,82 @@ const DateRangePicker = ({
   startDate,
   endDate,
   minDate,
+  maxEndDate,
+  startInputId,
+  endInputId,
   onStartDateChange,
   onEndDateChange,
 }: DateRangePickerProps) => {
   const startRef = useRef<HTMLInputElement>(null);
   const endRef = useRef<HTMLInputElement>(null);
+  const endMin = startDate && startDate > minDate ? startDate : minDate;
   return (
-    <div className="grid grid-cols-2 gap-4 bg-slate-950/40 p-4 rounded-2xl border border-slate-800">
+    <div className="grid grid-cols-2 gap-2 sm:gap-4 bg-slate-950/40 p-3 sm:p-4 rounded-2xl border border-slate-800 min-w-0">
       {/* DAL */}
-      <div className="space-y-1">
+      <div className="space-y-1 min-w-0">
         <label
-          htmlFor="ai-planner-date-dal"
+          htmlFor={startInputId}
           className="text-[10px] text-slate-500 uppercase font-black ml-1"
         >
           Dal
         </label>
-        <div className="relative flex items-center">
+        <div className="relative flex items-center min-w-0">
           <input
             ref={startRef}
             type="date"
-            id="ai-planner-date-dal"
+            id={startInputId}
             min={minDate}
             value={startDate}
             onChange={(e) => {
               if (e.target.value < minDate) return;
               onStartDateChange(e.target.value);
             }}
-            className="w-full bg-slate-900 border border-slate-700 rounded-xl p-2 pr-9 text-white text-base font-black font-mono text-center outline-none focus:border-indigo-500 transition-colors"
+            className="w-full min-w-0 bg-slate-900 border border-slate-700 rounded-xl py-2 pl-2 pr-12 text-white text-sm sm:text-base font-black font-mono text-left sm:text-center outline-none focus:border-indigo-500 transition-colors"
           />
           <button
             type="button"
-            className="absolute right-2 top-1/2 -translate-y-1/2 z-dropdown cursor-pointer select-none pointer-events-auto flex items-center justify-center w-6 h-6 group"
+            className="absolute right-0.5 top-1/2 -translate-y-1/2 z-dropdown cursor-pointer select-none pointer-events-auto flex items-center justify-center min-w-11 min-h-11 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/60 group"
             aria-label="Apri il calendario della data di inizio"
             onClick={() => openDatePicker(startRef.current)}
           >
-            <span className="text-base">📅</span>
+            <span className="text-base" aria-hidden>
+              📅
+            </span>
           </button>
         </div>
       </div>
       {/* AL */}
-      <div className="space-y-1">
+      <div className="space-y-1 min-w-0">
         <label
-          htmlFor="ai-planner-date-al"
+          htmlFor={endInputId}
           className="text-[10px] text-slate-500 uppercase font-black ml-1"
         >
           Al
         </label>
-        <div className="relative flex items-center">
+        <div className="relative flex items-center min-w-0">
           <input
             ref={endRef}
             type="date"
-            id="ai-planner-date-al"
-            min={minDate}
+            id={endInputId}
+            min={endMin}
+            max={maxEndDate || undefined}
             value={endDate}
             onChange={(e) => {
-              if (e.target.value < minDate) return;
-              if (startDate && e.target.value < startDate) return;
+              if (e.target.value < endMin) return;
+              if (maxEndDate && e.target.value > maxEndDate) return;
               onEndDateChange(e.target.value);
             }}
-            className="w-full bg-slate-900 border border-slate-700 rounded-xl p-2 pr-9 text-white text-base font-black font-mono text-center outline-none focus:border-indigo-500 transition-colors"
+            className="w-full min-w-0 bg-slate-900 border border-slate-700 rounded-xl py-2 pl-2 pr-12 text-white text-sm sm:text-base font-black font-mono text-left sm:text-center outline-none focus:border-indigo-500 transition-colors"
           />
           <button
             type="button"
-            className="absolute right-2 top-1/2 -translate-y-1/2 z-dropdown cursor-pointer select-none pointer-events-auto flex items-center justify-center w-6 h-6 group"
+            className="absolute right-0.5 top-1/2 -translate-y-1/2 z-dropdown cursor-pointer select-none pointer-events-auto flex items-center justify-center min-w-11 min-h-11 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/60 group"
             aria-label="Apri il calendario della data di fine"
             onClick={() => openDatePicker(endRef.current)}
           >
-            <span className="text-base">📅</span>
+            <span className="text-base" aria-hidden>
+              📅
+            </span>
           </button>
         </div>
       </div>
@@ -177,13 +421,77 @@ const SectionHeader = ({
 
 export const AiPlannerForm = ({ onGenerate, isLoading, error }: Props) => {
   const { aiSession, updateAiSession } = useAiPlanner();
+
+  const handleDestinationChange = useCallback(
+    (next: { name: string; cityId: string }) => {
+      updateAiSession({ destination: next.name, destinationCityId: next.cityId });
+    },
+    [updateAiSession],
+  );
   const { openModal } = useModal();
   const { user } = useUser();
   const { evaluationNowMs } = usePlatformControl();
   const referralEnabled = useReferralProgramEnabled();
-  const [isCustomDays, setIsCustomDays] = useState(false);
+  const [isCustomDays, setIsCustomDays] = useState(
+    () => Number.isInteger(aiSession.daysCount) && aiSession.daysCount > 7,
+  );
   const [showDailyLogistics, setShowDailyLogistics] = useState(false);
-  const [selectedStyles, setSelectedStyles] = useState<string[]>(['balanced']);
+  /** Stable unique prefix so labels/ids stay unique if the form mounts more than once. */
+  const fieldIdPrefix = useId();
+  const fieldId = (suffix: string) => `${fieldIdPrefix}-${suffix}`;
+  const dailyLogisticsPanelId = fieldId('daily-logistics-panel');
+  /**
+   * Local duration writes: seq + expected daysCount identify the echo.
+   * Tick forces the effect to run even when daysCount is unchanged (re-click same preset).
+   * LIMIT: without a Context reset generation, reset with unchanged daysCount does not
+   * force-sync isCustomDays via session "initial shape" (avoids false positives on manual restore).
+   */
+  const localDaysWriteSeqRef = useRef(0);
+  const pendingLocalDaysWriteRef = useRef<{ seq: number; expectedDaysCount: number } | null>(null);
+  const [localDaysWriteTick, setLocalDaysWriteTick] = useState(0);
+  const prevDaysCountRef = useRef(aiSession.daysCount);
+  const markLocalDaysWrite = (expectedDaysCount: number) => {
+    localDaysWriteSeqRef.current += 1;
+    pendingLocalDaysWriteRef.current = {
+      seq: localDaysWriteSeqRef.current,
+      expectedDaysCount,
+    };
+    setLocalDaysWriteTick(localDaysWriteSeqRef.current);
+  };
+
+  // Local duration echoes must not flip custom UI; external daysCount changes must.
+  useEffect(() => {
+    const days = aiSession.daysCount;
+    const applyCustomFromDays = () => {
+      if (!Number.isInteger(days) || days < MIN_TRIP_DAYS) {
+        setIsCustomDays(true);
+        return;
+      }
+      setIsCustomDays(days > 7);
+    };
+
+    const pending = pendingLocalDaysWriteRef.current;
+
+    if (pending != null && pending.seq === localDaysWriteTick) {
+      pendingLocalDaysWriteRef.current = null;
+      if (days === pending.expectedDaysCount) {
+        // Echo of our duration write (incl. no-op re-select of the same daysCount).
+        prevDaysCountRef.current = days;
+        return;
+      }
+      // Session days diverged from what we wrote — treat as external.
+      prevDaysCountRef.current = days;
+      applyCustomFromDays();
+      return;
+    }
+
+    const daysChanged = prevDaysCountRef.current !== days;
+    prevDaysCountRef.current = days;
+    if (!daysChanged) return;
+
+    applyCustomFromDays();
+  }, [aiSession.daysCount, localDaysWriteTick]);
+
   void evaluationNowMs;
   const aiRuntimeStatus = getAiRuntimeStatus({
     userRole: user?.role ?? null,
@@ -193,9 +501,11 @@ export const AiPlannerForm = ({ onGenerate, isLoading, error }: Props) => {
   /** CTA / disabled label — always derived from Runtime Status SoT (title, then fallback). */
   const aiUnavailableLabel = aiRuntimeStatus.title || 'AI non disponibile';
 
-  // FETCH STYLES FROM DB CACHE
-  const travelStyles =
-    getCachedSetting<TravelStyleOption[]>(SETTINGS_KEYS.TRAVEL_STYLES_CONFIG) || FALLBACK_STYLES;
+  // FETCH STYLES FROM DB CACHE — only valid AiTravelStyle ids, deduped
+  const travelStyles = sanitizeTravelStylesConfig(
+    getCachedSetting(SETTINGS_KEYS.TRAVEL_STYLES_CONFIG),
+  );
+  const activeTravelStyles = sessionTravelStyles(aiSession.styles);
 
   const isMobile = useMobileDetect();
   const textStyle = useDynamicStyles('planner_text', isMobile);
@@ -216,6 +526,9 @@ export const AiPlannerForm = ({ onGenerate, isLoading, error }: Props) => {
 
   const syncDates = (start: string, days: number) => {
     if (!start) return;
+    if (!isCivilDateString(start)) return;
+    if (start < minDate) return;
+    if (!Number.isInteger(days) || days < MIN_TRIP_DAYS || days > MAX_TRIP_DAYS) return;
     const endDate = addCivilDays(start, days - 1);
     if (!endDate) return;
     updateAiSession({
@@ -224,12 +537,24 @@ export const AiPlannerForm = ({ onGenerate, isLoading, error }: Props) => {
     });
   };
 
-  const handleDaysCountChange = (count: number) => {
-    const safeCount = Math.max(1, count);
+  const writeDaysCount = (count: number, mode: 'preset' | 'custom') => {
+    const safeCount = Math.min(MAX_TRIP_DAYS, Math.max(MIN_TRIP_DAYS, count));
+    if (mode === 'custom') {
+      setIsCustomDays(true);
+    } else {
+      setIsCustomDays(false);
+    }
+    markLocalDaysWrite(safeCount);
     updateAiSession({
       daysCount: safeCount,
-      dailyLogistics: resizeDailyLogistics(aiSession.dailyLogistics, safeCount, logisticsDefaults),
-      ...(aiSession.startDate
+      dailyLogistics: rebuildDailyLogisticsForDays(
+        aiSession.dailyLogistics,
+        safeCount,
+        logisticsDefaults,
+      ),
+      ...(aiSession.startDate &&
+      isCivilDateString(aiSession.startDate) &&
+      aiSession.startDate >= minDate
         ? (() => {
             const endDate = addCivilDays(aiSession.startDate, safeCount - 1);
             return endDate ? { startDate: aiSession.startDate, endDate } : {};
@@ -239,65 +564,106 @@ export const AiPlannerForm = ({ onGenerate, isLoading, error }: Props) => {
   };
 
   const handleManualIncrement = () => {
-    setIsCustomDays(true);
-    handleDaysCountChange((aiSession.daysCount || 0) + 1);
+    if ((aiSession.daysCount || 0) >= MAX_TRIP_DAYS) {
+      setIsCustomDays(true);
+      return;
+    }
+    writeDaysCount((aiSession.daysCount || 0) + 1, 'custom');
   };
 
   const handleManualDecrement = () => {
-    setIsCustomDays(true);
-    handleDaysCountChange((aiSession.daysCount || 0) - 1);
+    writeDaysCount((aiSession.daysCount || 0) - 1, 'custom');
   };
 
   const handleStartDateChange = (val: string) => {
-    syncDates(val, aiSession.daysCount);
-  };
-
-  const handleToggleStyle = (styleId: string) => {
-    if (styleId === 'balanced') {
-      setSelectedStyles(['balanced']);
-      updateAiSession({ style: 'balanced' });
+    if (!isCivilDateString(val)) return;
+    if (val < minDate) return;
+    const days = aiSession.daysCount;
+    // Transient empty custom days (0): update start only; never invent an end before start.
+    if (!Number.isInteger(days) || days < MIN_TRIP_DAYS) {
+      updateAiSession({
+        startDate: val,
+        ...(aiSession.endDate && aiSession.endDate < val ? { endDate: val } : {}),
+      });
       return;
     }
-    let newStyles = selectedStyles.includes('balanced') ? [] : [...selectedStyles];
-    if (newStyles.includes(styleId)) {
-      newStyles = newStyles.filter((id) => id !== styleId);
-      if (newStyles.length === 0) newStyles = ['balanced'];
-    } else {
-      if (newStyles.length < 4) newStyles.push(styleId);
-      else newStyles = ['balanced'];
-    }
-    setSelectedStyles(newStyles);
-    updateAiSession({ style: newStyles[0] as AiSessionState['style'] });
+    syncDates(val, days);
   };
 
-  const updateDayLogistic = (index: number, field: keyof DailyLogistics, value: string) => {
-    const newList = [...aiSession.dailyLogistics];
+  const handleEndDateChange = (val: string) => {
+    if (!isCivilDateString(val)) return;
+    if (val < minDate) return;
+    const start = aiSession.startDate;
+    // Without a valid start: store end only — never invent startDate or daysCount.
+    if (!start || !isCivilDateString(start)) {
+      updateAiSession({ endDate: val });
+      return;
+    }
+    if (start < minDate) return;
+    if (val < start) return;
+    const span = civilDaysInclusive(start, val);
+    if (span == null || span < MIN_TRIP_DAYS || span > MAX_TRIP_DAYS) return;
+    markLocalDaysWrite(span);
+    setIsCustomDays(span > 7);
+    updateAiSession({
+      endDate: val,
+      daysCount: span,
+      dailyLogistics: rebuildDailyLogisticsForDays(
+        aiSession.dailyLogistics,
+        span,
+        logisticsDefaults,
+      ),
+    });
+  };
 
-    if (newList.length < aiSession.daysCount) {
-      let tempStart = aiSession.startLocation;
-      const globalEnd = aiSession.endLocation;
+  const maxEndDate =
+    aiSession.startDate && isCivilDateString(aiSession.startDate) && aiSession.startDate >= minDate
+      ? (addCivilDays(aiSession.startDate, MAX_TRIP_DAYS - 1) ?? undefined)
+      : undefined;
 
-      for (let i = 0; i < aiSession.daysCount; i++) {
-        if (!newList[i]) {
-          newList[i] = {
-            dayIndex: i,
-            start: tempStart,
-            end: globalEnd,
-            startTime: aiSession.startTime,
-            endTime: aiSession.endTime,
-          };
-        }
-        tempStart = newList[i].end;
-      }
+  const handleToggleStyle = (styleId: string) => {
+    if (!isAiTravelStyle(styleId)) return;
+
+    if (styleId === 'balanced') {
+      updateAiSession({ styles: sessionTravelStyles(['balanced']) });
+      return;
     }
 
-    newList[index] = { ...newList[index], [field]: value };
+    const current = sessionTravelStyles(aiSession.styles);
+    const withoutBalanced = current.includes('balanced') ? [] : [...current];
+    const next = withoutBalanced.includes(styleId)
+      ? withoutBalanced.filter((id) => id !== styleId)
+      : [...withoutBalanced, styleId];
 
-    if (field === 'end' && index < aiSession.daysCount - 1) {
-      newList[index + 1] = {
-        ...newList[index + 1],
-        start: value,
-      };
+    updateAiSession({ styles: sessionTravelStyles(next) });
+  };
+
+  const updateDayLogistic = (
+    dayIndex: number,
+    field: DailyLogisticsEditableField,
+    value: string,
+  ) => {
+    const days = aiSession.daysCount;
+    // Transient empty / out-of-range duration: never invent sparse or incomplete rows.
+    if (!Number.isInteger(days) || days < MIN_TRIP_DAYS || days > MAX_TRIP_DAYS) return;
+    if (!Number.isInteger(dayIndex) || dayIndex < 0 || dayIndex >= days) return;
+
+    const coherent = isCoherentDailyLogisticsRows(aiSession.dailyLogistics, days);
+
+    const newList: DailyLogistics[] = coherent
+      ? [...aiSession.dailyLogistics]
+      : rebuildDailyLogisticsForDays(aiSession.dailyLogistics, days, logisticsDefaults);
+
+    if (!isCoherentDailyLogisticsRows(newList, days)) return;
+
+    const current = newList[dayIndex];
+    if (!isRenderableDailyLogisticsRow(current, dayIndex)) return;
+    newList[dayIndex] = { ...current, dayIndex, [field]: value };
+
+    if (field === 'end' && dayIndex < days - 1) {
+      const next = newList[dayIndex + 1];
+      if (!isRenderableDailyLogisticsRow(next, dayIndex + 1)) return;
+      newList[dayIndex + 1] = { ...next, dayIndex: dayIndex + 1, start: value };
     }
 
     updateAiSession({ dailyLogistics: newList });
@@ -310,6 +676,19 @@ export const AiPlannerForm = ({ onGenerate, isLoading, error }: Props) => {
     : aiBlocked
       ? aiUnavailableLabel
       : 'Genera Itinerario Magico';
+
+  // Defensive panel rows: coherent session data as-is; otherwise rebuild without crashing on sparse/malformed.
+  const dailyLogisticsPanelRows = (() => {
+    if (!showDailyLogistics) return [] as DailyLogistics[];
+    const days = aiSession.daysCount;
+    if (!Number.isInteger(days) || days < MIN_TRIP_DAYS || days > MAX_TRIP_DAYS) {
+      return [] as DailyLogistics[];
+    }
+    if (isCoherentDailyLogisticsRows(aiSession.dailyLogistics, days)) {
+      return aiSession.dailyLogistics;
+    }
+    return rebuildDailyLogisticsForDays(aiSession.dailyLogistics, days, logisticsDefaults);
+  })();
 
   return (
     <div className="space-y-5 pb-6">
@@ -332,15 +711,12 @@ export const AiPlannerForm = ({ onGenerate, isLoading, error }: Props) => {
 
       <section>
         <SectionHeader num="1" title="DOVE VUOI ANDARE" isMobile={isMobile} />
-        <div className="relative group">
-          <MapPin className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-indigo-500 group-focus-within:text-indigo-400 transition-colors" />
-          <input
-            value={aiSession.destination}
-            onChange={(e) => updateAiSession({ destination: e.target.value })}
-            placeholder="Es. Napoli, Costiera Amalfitana..."
-            className={`w-full bg-slate-950 border-2 border-slate-800 rounded-xl p-3 pl-12 text-white text-lg font-bold focus:border-indigo-600 outline-none transition-all shadow-inner placeholder:text-slate-600 ${textStyle}`}
-          />
-        </div>
+        <PlannerDestinationField
+          destination={aiSession.destination}
+          destinationCityId={aiSession.destinationCityId}
+          onDestinationChange={handleDestinationChange}
+          textStyle={textStyle}
+        />
       </section>
 
       <section>
@@ -353,74 +729,81 @@ export const AiPlannerForm = ({ onGenerate, isLoading, error }: Props) => {
                 <Calendar className="w-3.5 h-3.5" aria-hidden /> Durata Viaggio
               </span>
               <label
-                htmlFor="fld-ai-planner-custom-days"
+                htmlFor={fieldId('custom-days')}
                 className="text-[10px] font-black text-[#f97316] uppercase tracking-[0.2em] flex items-center gap-1"
               >
-                ALTRO <Hash className="w-3 h-3" aria-hidden />
+                GIORNI
               </label>
             </div>
-            <div className="flex gap-2 items-center">
-              <div className="flex gap-1 flex-1">
-                {[1, 2, 3, 4, 5, 6, 7].map((d) => (
-                  <button
-                    type="button"
-                    key={d}
-                    onClick={() => {
-                      handleDaysCountChange(d);
-                      setIsCustomDays(false);
-                    }}
-                    className={`flex-1 h-10 rounded-lg font-black text-xs border-2 transition-all ${aiSession.daysCount === d && !isCustomDays ? 'bg-indigo-600 text-white border-indigo-400 shadow-md' : 'bg-slate-950 text-slate-500 border-slate-800 hover:bg-slate-900'}`}
-                  >
-                    {d}
-                  </button>
-                ))}
+            {/* Shared fixed height so presets and GIORNI match exactly (not only min-height). */}
+            <div className="flex gap-1.5 sm:gap-2 items-stretch h-16 min-w-0">
+              <div className="flex-1 min-w-0 h-full overflow-x-auto overscroll-x-contain touch-pan-x sm:overflow-visible [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+                <div className="flex gap-1 h-full w-max min-w-full sm:w-full">
+                  {PRESET_TRIP_DAYS.map((d) => (
+                    <button
+                      type="button"
+                      key={d}
+                      onClick={() => writeDaysCount(d, 'preset')}
+                      className={`h-full min-h-11 min-w-11 w-11 shrink-0 touch-manipulation rounded-lg font-black text-xs sm:text-sm border-2 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/60 sm:min-w-0 sm:w-auto sm:flex-1 ${aiSession.daysCount === d && !isCustomDays ? 'bg-indigo-600 text-white border-indigo-400 shadow-md' : 'bg-slate-950 text-slate-500 border-slate-800 hover:bg-slate-900'}`}
+                    >
+                      {d}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div
-                className={`relative w-20 h-10 rounded-lg border-2 transition-all bg-slate-900 flex ${isCustomDays ? 'border-indigo-400' : 'border-slate-800'}`}
+                className={`w-16 h-full shrink-0 rounded-lg border-2 transition-all bg-slate-900 flex flex-col overflow-hidden ${isCustomDays ? 'border-indigo-400' : 'border-slate-800'}`}
               >
-                <input
-                  id="fld-ai-planner-custom-days"
-                  type="number"
-                  min="1"
-                  value={isCustomDays ? aiSession.daysCount : ''}
-                  onChange={(e) => {
-                    const val = parseInt(e.target.value, 10);
-                    if (!Number.isNaN(val)) {
-                      setIsCustomDays(true);
-                      handleDaysCountChange(val);
-                    } else if (e.target.value === '') {
-                      setIsCustomDays(true);
-                      updateAiSession({
-                        daysCount: 0,
-                        dailyLogistics: resizeDailyLogistics(
-                          aiSession.dailyLogistics,
-                          0,
-                          logisticsDefaults,
-                        ),
-                      });
-                    }
-                  }}
-                  onClick={() => setIsCustomDays(true)}
-                  placeholder="Gg"
-                  className="w-full h-full bg-transparent text-white font-black text-center text-sm outline-none pl-1 pr-6"
-                />
-                <div className="absolute right-0 top-0 bottom-0 w-6 flex flex-col border-l border-slate-700/50">
-                  <button
-                    type="button"
-                    onClick={handleManualIncrement}
-                    className="h-1/2 flex items-center justify-center hover:bg-slate-800 text-[#facc15] active:text-white transition-colors"
-                  >
-                    <ChevronUp size={14} strokeWidth={4} />
-                  </button>
+                <div className="flex h-10 min-h-10 shrink-0 border-b border-slate-700/50">
                   <button
                     type="button"
                     onClick={handleManualDecrement}
-                    className="h-1/2 flex items-center justify-center hover:bg-slate-800 text-[#facc15] active:text-white transition-colors border-t border-slate-700/30"
+                    aria-label="Diminuisci giorni di viaggio"
+                    className="flex-1 min-w-0 min-h-10 touch-manipulation flex items-center justify-center hover:bg-slate-800 text-[#facc15] active:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500/60 text-lg font-black leading-none"
                   >
-                    <ChevronDown size={14} strokeWidth={4} />
+                    <span aria-hidden>−</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleManualIncrement}
+                    aria-label="Aumenta giorni di viaggio"
+                    className="flex-1 min-w-0 min-h-10 touch-manipulation flex items-center justify-center border-l border-slate-700/50 hover:bg-slate-800 text-[#facc15] active:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500/60 text-lg font-black leading-none"
+                  >
+                    <span aria-hidden>+</span>
                   </button>
                 </div>
+                <input
+                  id={fieldId('custom-days')}
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  autoComplete="off"
+                  value={isCustomDays ? aiSession.daysCount || '' : ''}
+                  onChange={(e) => {
+                    const raw = e.target.value.trim();
+                    if (raw === '') {
+                      // Transient empty: clear duration + endDate so the visible interval
+                      // cannot disagree with daysCount (generation already rejects days < 1).
+                      setIsCustomDays(true);
+                      markLocalDaysWrite(0);
+                      updateAiSession({
+                        daysCount: 0,
+                        dailyLogistics: [],
+                        endDate: '',
+                      });
+                      return;
+                    }
+                    const val = parseStrictTripDaysInput(raw);
+                    if (val == null) return;
+                    writeDaysCount(val, 'custom');
+                  }}
+                  onFocus={() => setIsCustomDays(true)}
+                  onClick={() => setIsCustomDays(true)}
+                  placeholder="Gg"
+                  aria-label="Giorni di viaggio personalizzati"
+                  className="flex-1 w-full min-h-0 bg-transparent text-white font-black text-center text-sm outline-none px-1 focus-visible:ring-2 focus-visible:ring-indigo-500/60 focus-visible:ring-inset"
+                />
               </div>
             </div>
           </fieldset>
@@ -429,8 +812,11 @@ export const AiPlannerForm = ({ onGenerate, isLoading, error }: Props) => {
             startDate={aiSession.startDate}
             endDate={aiSession.endDate}
             minDate={minDate}
+            maxEndDate={maxEndDate}
+            startInputId={fieldId('date-dal')}
+            endInputId={fieldId('date-al')}
             onStartDateChange={handleStartDateChange}
-            onEndDateChange={(val) => updateAiSession({ endDate: val })}
+            onEndDateChange={handleEndDateChange}
           />
         </div>
       </section>
@@ -441,25 +827,33 @@ export const AiPlannerForm = ({ onGenerate, isLoading, error }: Props) => {
           <div className="flex justify-between items-center mb-1 px-1">
             <button
               type="button"
+              aria-expanded={showDailyLogistics}
+              aria-controls={showDailyLogistics ? dailyLogisticsPanelId : undefined}
               onClick={() => {
                 const next = !showDailyLogistics;
                 setShowDailyLogistics(next);
-                if (next) {
+                const days = aiSession.daysCount;
+                if (
+                  next &&
+                  Number.isInteger(days) &&
+                  days >= MIN_TRIP_DAYS &&
+                  days <= MAX_TRIP_DAYS
+                ) {
                   updateAiSession({
-                    dailyLogistics: resizeDailyLogistics(
+                    dailyLogistics: rebuildDailyLogisticsForDays(
                       aiSession.dailyLogistics,
-                      aiSession.daysCount,
+                      days,
                       logisticsDefaults,
                     ),
                   });
                 }
               }}
-              className={`text-[10px] font-black uppercase tracking-widest flex items-center gap-2 transition-colors ${showDailyLogistics ? 'text-[#facc15]' : 'text-slate-500 hover:text-slate-300'}`}
+              className={`text-[10px] font-black uppercase tracking-widest flex items-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/60 rounded-sm ${showDailyLogistics ? 'text-[#facc15]' : 'text-slate-500 hover:text-slate-300'}`}
             >
               {showDailyLogistics ? (
-                <ChevronUp className="w-4 h-4" />
+                <ChevronUp className="w-4 h-4" aria-hidden />
               ) : (
-                <ChevronDown className="w-4 h-4" />
+                <ChevronDown className="w-4 h-4" aria-hidden />
               )}{' '}
               Configura giorni singoli (Opzionale)
             </button>
@@ -470,17 +864,17 @@ export const AiPlannerForm = ({ onGenerate, isLoading, error }: Props) => {
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-1">
                   <label
-                    htmlFor="fld-aiplanner-aiplannerform-tsx-l441"
+                    htmlFor={fieldId('start-location')}
                     className="uppercase font-black ml-1 flex items-center gap-1 leading-tight"
                   >
-                    <Navigation className="w-3 h-3 text-[#f97316]" />
+                    <Navigation className="w-3 h-3 text-[#f97316]" aria-hidden />
                     <span className="text-[#f97316] text-[10px]">PARTENZA</span>
                     <span className="text-slate-500 text-[8px] font-bold tracking-wide opacity-70">
                       (Hotel, Aeroporto, ...)
                     </span>
                   </label>
                   <input
-                    id="fld-aiplanner-aiplannerform-tsx-l441"
+                    id={fieldId('start-location')}
                     value={aiSession.startLocation}
                     onChange={(e) => updateAiSession({ startLocation: e.target.value })}
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-white text-xs outline-none font-bold focus:border-emerald-500 transition-colors"
@@ -489,17 +883,17 @@ export const AiPlannerForm = ({ onGenerate, isLoading, error }: Props) => {
                 </div>
                 <div className="space-y-1">
                   <label
-                    htmlFor="fld-aiplanner-aiplannerform-tsx-l456"
+                    htmlFor={fieldId('end-location')}
                     className="uppercase font-black ml-1 flex items-center gap-1 leading-tight"
                   >
-                    <Flag className="w-3 h-3 text-[#f97316]" />
+                    <Flag className="w-3 h-3 text-[#f97316]" aria-hidden />
                     <span className="text-[#f97316] text-[10px]">ARRIVO</span>
                     <span className="text-slate-500 text-[8px] font-bold tracking-wide opacity-70">
                       (Hotel, Aeroporto, ...)
                     </span>
                   </label>
                   <input
-                    id="fld-aiplanner-aiplannerform-tsx-l456"
+                    id={fieldId('end-location')}
                     value={aiSession.endLocation}
                     onChange={(e) => updateAiSession({ endLocation: e.target.value })}
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-white text-xs outline-none font-bold focus:border-red-500 transition-colors"
@@ -511,13 +905,13 @@ export const AiPlannerForm = ({ onGenerate, isLoading, error }: Props) => {
               <div className="grid grid-cols-2 gap-4 pt-2">
                 <div className="space-y-1">
                   <label
-                    htmlFor="fld-aiplanner-aiplannerform-tsx-l474"
+                    htmlFor={fieldId('start-time')}
                     className="uppercase font-black ml-1 flex items-center gap-1 text-[10px] text-slate-500"
                   >
-                    <Clock className="w-3 h-3" /> INIZIO TOUR
+                    <Clock className="w-3 h-3" aria-hidden /> INIZIO TOUR
                   </label>
                   <input
-                    id="fld-aiplanner-aiplannerform-tsx-l474"
+                    id={fieldId('start-time')}
                     type="time"
                     value={aiSession.startTime}
                     onChange={(e) => updateAiSession({ startTime: e.target.value })}
@@ -526,13 +920,13 @@ export const AiPlannerForm = ({ onGenerate, isLoading, error }: Props) => {
                 </div>
                 <div className="space-y-1">
                   <label
-                    htmlFor="fld-aiplanner-aiplannerform-tsx-l485"
+                    htmlFor={fieldId('end-time')}
                     className="uppercase font-black ml-1 flex items-center gap-1 text-[10px] text-slate-500"
                   >
-                    <Clock className="w-3 h-3" /> FINE TOUR
+                    <Clock className="w-3 h-3" aria-hidden /> FINE TOUR
                   </label>
                   <input
-                    id="fld-aiplanner-aiplannerform-tsx-l485"
+                    id={fieldId('end-time')}
                     type="time"
                     value={aiSession.endTime}
                     onChange={(e) => updateAiSession({ endTime: e.target.value })}
@@ -544,17 +938,17 @@ export const AiPlannerForm = ({ onGenerate, isLoading, error }: Props) => {
               <div className="pt-2">
                 <div className="flex justify-between items-end mb-2 px-1">
                   <label
-                    htmlFor="fld-aiplanner-aiplannerform-tsx-l499"
+                    htmlFor={fieldId('max-distance')}
                     className={`${filterSectionLabel10Style} flex items-center gap-2`}
                   >
-                    <Navigation className="w-3.5 h-3.5" /> DISTANZA MASSIMA SPOSTAMENTI
+                    <Navigation className="w-3.5 h-3.5" aria-hidden /> DISTANZA MASSIMA SPOSTAMENTI
                   </label>
                   <span className="text-sm font-black text-indigo-400">
                     {aiSession.globalMaxDistance} km
                   </span>
                 </div>
                 <input
-                  id="fld-aiplanner-aiplannerform-tsx-l499"
+                  id={fieldId('max-distance')}
                   type="range"
                   min="0"
                   max={DISTANCE_STEPS.length - 1}
@@ -574,8 +968,12 @@ export const AiPlannerForm = ({ onGenerate, isLoading, error }: Props) => {
               </div>
             </div>
           ) : (
-            <div className="space-y-3 animate-in fade-in slide-in-from-top-2 max-h-80 overflow-y-auto custom-scrollbar pr-1">
-              {aiSession.dailyLogistics.map((dayLog) => {
+            <div
+              id={dailyLogisticsPanelId}
+              className="space-y-3 animate-in fade-in slide-in-from-top-2 max-h-80 overflow-y-auto custom-scrollbar pr-1"
+            >
+              {dailyLogisticsPanelRows.map((dayLog, position) => {
+                if (!isRenderableDailyLogisticsRow(dayLog, position)) return null;
                 return (
                   <div
                     key={dayLog.dayIndex}
@@ -588,10 +986,14 @@ export const AiPlannerForm = ({ onGenerate, isLoading, error }: Props) => {
                     </div>
                     <div className="grid grid-cols-2 gap-3">
                       <div className="space-y-1">
-                        <span className="text-[8px] font-black text-slate-500 uppercase ml-1">
+                        <label
+                          htmlFor={fieldId(`day-${dayLog.dayIndex}-start`)}
+                          className="text-[8px] font-black text-slate-500 uppercase ml-1"
+                        >
                           Partenza Da
-                        </span>
+                        </label>
                         <input
+                          id={fieldId(`day-${dayLog.dayIndex}-start`)}
                           value={dayLog.start}
                           onChange={(e) =>
                             updateDayLogistic(dayLog.dayIndex, 'start', e.target.value)
@@ -601,10 +1003,14 @@ export const AiPlannerForm = ({ onGenerate, isLoading, error }: Props) => {
                         />
                       </div>
                       <div className="space-y-1">
-                        <span className="text-[8px] font-black text-slate-500 uppercase ml-1">
+                        <label
+                          htmlFor={fieldId(`day-${dayLog.dayIndex}-end`)}
+                          className="text-[8px] font-black text-slate-500 uppercase ml-1"
+                        >
                           Fine A
-                        </span>
+                        </label>
                         <input
+                          id={fieldId(`day-${dayLog.dayIndex}-end`)}
                           value={dayLog.end}
                           onChange={(e) =>
                             updateDayLogistic(dayLog.dayIndex, 'end', e.target.value)
@@ -614,10 +1020,14 @@ export const AiPlannerForm = ({ onGenerate, isLoading, error }: Props) => {
                         />
                       </div>
                       <div className="space-y-1">
-                        <span className="text-[8px] font-black text-slate-500 uppercase ml-1">
+                        <label
+                          htmlFor={fieldId(`day-${dayLog.dayIndex}-start-time`)}
+                          className="text-[8px] font-black text-slate-500 uppercase ml-1"
+                        >
                           Ore Inizio
-                        </span>
+                        </label>
                         <input
+                          id={fieldId(`day-${dayLog.dayIndex}-start-time`)}
                           type="time"
                           value={dayLog.startTime}
                           onChange={(e) =>
@@ -627,10 +1037,14 @@ export const AiPlannerForm = ({ onGenerate, isLoading, error }: Props) => {
                         />
                       </div>
                       <div className="space-y-1">
-                        <span className="text-[8px] font-black text-slate-500 uppercase ml-1">
+                        <label
+                          htmlFor={fieldId(`day-${dayLog.dayIndex}-end-time`)}
+                          className="text-[8px] font-black text-slate-500 uppercase ml-1"
+                        >
                           Ore Fine
-                        </span>
+                        </label>
                         <input
+                          id={fieldId(`day-${dayLog.dayIndex}-end-time`)}
                           type="time"
                           value={dayLog.endTime}
                           onChange={(e) =>
@@ -651,47 +1065,58 @@ export const AiPlannerForm = ({ onGenerate, isLoading, error }: Props) => {
       <section>
         <SectionHeader num="4" title="stile e ritmo" isMobile={isMobile} />
         <div className="space-y-5">
-          <div className="grid grid-cols-3 gap-3">
-            {travelStyles.map((s) => (
-              <button
-                type="button"
-                key={s.id}
-                onClick={() => handleToggleStyle(s.id)}
-                className={`p-3 rounded-2xl border transition-all text-left flex items-center gap-3 h-20 relative overflow-hidden group ${selectedStyles.includes(s.id) ? 'bg-indigo-600 border-indigo-400 shadow-md ring-2 ring-indigo-400' : 'bg-[#0b0f1a] border-[#1e293b] hover:border-slate-600 hover:bg-slate-900'}`}
-              >
-                <div className="shrink-0 text-2xl drop-shadow-md group-hover:scale-110 transition-transform duration-300">
-                  {s.emoji}
-                </div>
-                <div className="min-w-0">
-                  <div
-                    className={`text-sm font-black leading-tight truncate ${selectedStyles.includes(s.id) ? 'text-white' : 'text-slate-200'}`}
-                  >
-                    {s.label}
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-3">
+            {travelStyles.map((s) => {
+              const selected = isAiTravelStyle(s.id) && activeTravelStyles.includes(s.id);
+              return (
+                <button
+                  type="button"
+                  key={s.id}
+                  onClick={() => handleToggleStyle(s.id)}
+                  aria-pressed={selected}
+                  className={`p-2.5 sm:p-3 rounded-2xl border transition-all text-left flex items-center gap-2 sm:gap-3 min-h-[4.5rem] sm:min-h-20 h-auto relative overflow-hidden group ${selected ? 'bg-indigo-600 border-indigo-400 shadow-md ring-2 ring-indigo-400' : 'bg-[#0b0f1a] border-[#1e293b] hover:border-slate-600 hover:bg-slate-900'}`}
+                >
+                  {s.emoji ? (
+                    <div
+                      className="shrink-0 text-xl sm:text-2xl drop-shadow-md group-hover:scale-110 transition-transform duration-300"
+                      aria-hidden
+                    >
+                      {s.emoji}
+                    </div>
+                  ) : null}
+                  <div className="min-w-0 flex-1">
+                    <div
+                      className={`text-xs sm:text-sm font-black leading-tight line-clamp-2 break-words ${selected ? 'text-white' : 'text-slate-200'}`}
+                    >
+                      {s.label}
+                    </div>
+                    {s.desc ? (
+                      <div
+                        className={`text-[9px] font-bold leading-tight mt-0.5 line-clamp-2 break-words ${selected ? 'text-indigo-200' : 'text-slate-500'}`}
+                      >
+                        {s.desc}
+                      </div>
+                    ) : null}
                   </div>
-                  <div
-                    className={`text-[9px] font-bold leading-tight mt-0.5 truncate ${selectedStyles.includes(s.id) ? 'text-indigo-200' : 'text-slate-500'}`}
-                  >
-                    {s.desc}
-                  </div>
-                </div>
-              </button>
-            ))}
+                </button>
+              );
+            })}
           </div>
 
           <div className="pt-2">
             <div className="flex justify-between items-end mb-2 px-1">
               <label
-                htmlFor="fld-aiplanner-aiplannerform-tsx-l635"
+                htmlFor={fieldId('buffer-minutes')}
                 className={`${filterSectionLabel10Style} flex items-center gap-2`}
               >
-                <Coffee className="w-3.5 h-3.5" /> Pausa Relax tra le tappe
+                <Coffee className="w-3.5 h-3.5" aria-hidden /> Pausa Relax tra le tappe
               </label>
               <span className="text-sm font-black text-amber-500">
                 {aiSession.bufferMinutes} min
               </span>
             </div>
             <input
-              id="fld-aiplanner-aiplannerform-tsx-l635"
+              id={fieldId('buffer-minutes')}
               type="range"
               min="0"
               max="60"
@@ -707,7 +1132,11 @@ export const AiPlannerForm = ({ onGenerate, isLoading, error }: Props) => {
       <section>
         <SectionHeader num="5" title="note extra" isMobile={isMobile} />
         <div className="space-y-4">
+          <label htmlFor={fieldId('preferences')} className="sr-only">
+            Note extra per l&apos;itinerario
+          </label>
           <textarea
+            id={fieldId('preferences')}
             value={aiSession.preferences}
             onChange={(e) => updateAiSession({ preferences: e.target.value })}
             placeholder="Es. Ho bambini piccoli, evitate percorsi troppo ripidi..."
@@ -716,7 +1145,7 @@ export const AiPlannerForm = ({ onGenerate, isLoading, error }: Props) => {
 
           <div className="bg-indigo-900/10 border border-indigo-500/20 p-4 rounded-xl flex gap-3">
             <div className="p-2 bg-indigo-500/20 rounded-lg text-indigo-400 h-fit">
-              <Lightbulb className="w-4 h-4" />
+              <Lightbulb className="w-4 h-4" aria-hidden />
             </div>
             <div>
               <h5 className="text-[10px] font-black text-indigo-300 uppercase tracking-widest mb-1">
@@ -732,7 +1161,7 @@ export const AiPlannerForm = ({ onGenerate, isLoading, error }: Props) => {
 
       {error && (
         <div className="p-4 bg-red-900/30 border border-red-500/50 rounded-xl text-red-400 text-xs font-bold flex items-center gap-2 animate-in slide-in-from-top-2">
-          <AlertTriangle className="w-4 h-4" /> {error}
+          <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden /> {error}
         </div>
       )}
 
@@ -744,9 +1173,9 @@ export const AiPlannerForm = ({ onGenerate, isLoading, error }: Props) => {
           className="w-full max-w-sm bg-gradient-to-r from-indigo-600 to-indigo-500 hover:from-indigo-500 hover:to-indigo-400 text-white font-display font-bold uppercase tracking-[0.15em] py-4 rounded-[1.5rem] shadow-2xl shadow-indigo-900/50 flex items-center justify-center gap-3 transition-all transform hover:scale-[1.02] active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed text-sm border border-indigo-400/20"
         >
           {isLoading ? (
-            <Loader2 className="w-5 h-5 animate-spin" />
+            <Loader2 className="w-5 h-5 animate-spin" aria-hidden />
           ) : (
-            <Sparkles className="w-5 h-5" />
+            <Sparkles className="w-5 h-5" aria-hidden />
           )}
           {buttonLabel}
         </button>
@@ -784,7 +1213,7 @@ export const AiPlannerForm = ({ onGenerate, isLoading, error }: Props) => {
                 onClick={() => openModal('upgrade')}
                 className="w-full bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-500 hover:to-amber-400 text-white font-bold py-2.5 rounded-xl shadow-lg shadow-amber-900/20 flex items-center justify-center gap-2 transition-all active:scale-95 text-xs uppercase tracking-wider"
               >
-                <Crown className="w-4 h-4 fill-current" /> PASSA A PREMIUM
+                <Crown className="w-4 h-4 fill-current" aria-hidden /> PASSA A PREMIUM
               </button>
             </div>
           </div>

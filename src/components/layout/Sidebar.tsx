@@ -40,6 +40,7 @@ import { useUI } from '@/context/UIContext';
 import { useUser } from '@/context/UserContext';
 import { useFocusMode, workspaceUsesCompanionPortal } from '@/focus';
 import { FOCUS_SURFACE_ATTR } from '@/focus/focusModeRegistry';
+import { useVirtualKeyboardInset } from '@/hooks/ui/useVirtualKeyboardOpen';
 import { fetchActiveSponsorsResolvedAsync } from '@/services/sponsors/sponsorContractsService';
 import { convertSponsorToPoi } from '@/services/sponsors/sponsorResolvers';
 import type { ResolvedSponsor } from '@/types';
@@ -51,6 +52,17 @@ const TravelDiary = React.lazy(() =>
     default: module.TravelDiary,
   })),
 );
+
+function shuffleSponsors<T>(items: readonly T[]): T[] {
+  const next = [...items];
+  for (let index = next.length - 1; index > 0; index -= 1) {
+    const swapIndex = Math.floor(Math.random() * (index + 1));
+    const current = next[index];
+    next[index] = next[swapIndex];
+    next[swapIndex] = current;
+  }
+  return next;
+}
 
 const DiarySkeleton = () => (
   <div className="h-full flex flex-col bg-[#e7e5e4] p-4 animate-pulse rounded-sm border border-slate-600">
@@ -119,6 +131,9 @@ export const Sidebar = ({
     mobileDiaryFullScreen,
     setMobileDiaryFullScreen,
   } = useUI();
+  const diaryKeyboardInset = useVirtualKeyboardInset(
+    mobileDiaryFullScreen || keepDiaryMountedDuringTransition,
+  );
   const { itinerary } = useItinerary();
   const { openModal } = useModal();
   const { isWorkspace, workspaceId } = useFocusMode();
@@ -134,13 +149,18 @@ export const Sidebar = ({
     let cancelled = false;
     const cityId = activeCityId || '';
 
-    fetchActiveSponsorsResolvedAsync(cityId).then((all) => {
-      if (cancelled) return;
-      const gold = all.filter((s) => s.tier === 'gold');
-      const shuffled = [...gold].sort(() => 0.5 - Math.random());
-      setGoldSponsors(shuffled);
-      setSponsorIndex(0);
-    });
+    fetchActiveSponsorsResolvedAsync(cityId)
+      .then((all) => {
+        if (cancelled) return;
+        const gold = all.filter((s) => s.tier === 'gold');
+        setGoldSponsors(shuffleSponsors(gold));
+        setSponsorIndex(0);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setGoldSponsors([]);
+        setSponsorIndex(0);
+      });
 
     return () => {
       cancelled = true;
@@ -289,6 +309,7 @@ export const Sidebar = ({
     const observer = new ResizeObserver(syncCompanionTop);
     const diary = diaryPanelRef.current;
     if (diary) observer.observe(diary);
+    if (diary?.parentElement) observer.observe(diary.parentElement);
     if (sidebarColumnRef.current) observer.observe(sidebarColumnRef.current);
     if (companionWidgetsRef.current) observer.observe(companionWidgetsRef.current);
 
@@ -337,8 +358,9 @@ export const Sidebar = ({
   }
 
   if (mobileDiaryFullScreen || keepDiaryMountedDuringTransition) {
+    const diaryClosing = keepDiaryMountedDuringTransition && !mobileDiaryFullScreen;
     return (
-      <div className="h-full min-h-0 flex flex-col overflow-hidden bg-slate-950">
+      <div className="relative h-full min-h-0 flex flex-col overflow-hidden bg-slate-950">
         <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
           <Suspense fallback={<DiarySkeleton />}>
             <TravelDiary
@@ -355,73 +377,92 @@ export const Sidebar = ({
           </Suspense>
         </div>
 
-        {sponsorPoi && (
-          <div className="px-3 py-2 shrink-0 bg-slate-950 border-t-2 border-slate-800 shadow-[0_-15px_30px_rgba(0,0,0,0.8)]">
-            <div className="bg-slate-900 rounded-2xl border border-amber-500/60 p-2 flex items-center gap-3 relative overflow-hidden group shadow-2xl">
-              <button
-                type="button"
-                aria-label={`Apri dettagli ${sponsorPoi.name}`}
-                onClick={() => openModal('poiDetail', { poi: sponsorPoi })}
-                className="absolute inset-0 z-0 cursor-pointer border-0 bg-transparent p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70 focus-visible:ring-inset"
-              />
-              <div className="w-10 h-10 rounded-xl overflow-hidden shrink-0 border border-slate-800 pointer-events-none relative z-[1]">
-                <img
-                  src={sponsorPoi.imageUrl}
-                  className="w-full h-full object-cover"
-                  alt={sponsorPoi.name}
-                />
-              </div>
-              <div className="flex-1 min-w-0 pointer-events-none relative z-[1]">
-                <div className="flex items-center gap-1.5 mb-0.5">
-                  <Award className="w-2.5 h-2.5 text-amber-500" />
-                  <span className="text-[8px] font-black text-amber-500 uppercase tracking-widest leading-none">
-                    Partner d'Eccellenza
-                  </span>
-                </div>
-                <div className="mb-0.5">
-                  <StarRating value={sponsorPoi.rating} size="w-2 h-2" showValue={false} />
-                </div>
-                <h4 className="text-white font-bold text-sm truncate leading-none mb-1">
-                  {sponsorPoi.name}
-                </h4>
-              </div>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  openModal('add', { poi: sponsorPoi });
-                }}
-                aria-label={
-                  isSponsorInItinerary
-                    ? 'Partner già in itinerario'
-                    : "Aggiungi partner all'itinerario"
-                }
-                className={`relative z-[1] pointer-events-auto p-2 rounded-xl transition-all shadow-lg border flex items-center justify-center w-9 h-9 ${isSponsorInItinerary ? 'bg-emerald-600 border-emerald-500 text-white' : 'bg-amber-600 border-amber-500 text-white active:scale-95'}`}
-              >
-                {isSponsorInItinerary ? (
-                  <Check className="w-4 h-4" />
-                ) : (
-                  <Plus className="w-4 h-4" />
-                )}
-              </button>
-            </div>
-          </div>
-        )}
-
-        <button
-          type="button"
-          className="min-h-12 bg-slate-900 border-t border-b border-slate-800 flex items-center justify-center px-4 shrink-0 cursor-pointer active:bg-slate-800 transition-colors shadow-[0_-8px_24px_rgba(0,0,0,0.45)] pointer-events-auto pb-safe"
-          onClick={() => setMobileDiaryFullScreen?.(false)}
-          aria-label="Nascondi Diario"
+        <div
+          className={
+            diaryKeyboardInset > 0
+              ? 'pointer-events-none absolute inset-x-0 bottom-0 w-full'
+              : 'w-full shrink-0'
+          }
+          style={
+            diaryKeyboardInset > 0
+              ? { transform: `translateY(${diaryKeyboardInset}px)` }
+              : undefined
+          }
         >
-          <div className="flex items-center gap-3">
-            <ChevronDown className="w-5 h-5 text-amber-500 shrink-0" />
-            <span className="font-handwriting text-xl font-bold text-white pt-1">
-              Nascondi Diario
-            </span>
-            <ChevronDown className="w-5 h-5 text-amber-500 shrink-0" />
-          </div>
-        </button>
+          {sponsorPoi && (
+            <div className="px-3 py-2 shrink-0 bg-slate-950 border-t-2 border-slate-800 shadow-[0_-15px_30px_rgba(0,0,0,0.8)]">
+              <div className="bg-slate-900 rounded-2xl border border-amber-500/60 p-2 flex items-center gap-3 relative overflow-hidden group shadow-2xl">
+                <button
+                  type="button"
+                  aria-label={`Apri dettagli ${sponsorPoi.name}`}
+                  onClick={() => openModal('poiDetail', { poi: sponsorPoi })}
+                  className="pointer-events-auto absolute inset-0 z-0 cursor-pointer border-0 bg-transparent p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70 focus-visible:ring-inset"
+                />
+                <div className="w-10 h-10 rounded-xl overflow-hidden shrink-0 border border-slate-800 pointer-events-none relative z-[1]">
+                  <img
+                    src={sponsorPoi.imageUrl}
+                    className="w-full h-full object-cover"
+                    alt={sponsorPoi.name}
+                  />
+                </div>
+                <div className="flex-1 min-w-0 pointer-events-none relative z-[1]">
+                  <div className="flex items-center gap-1.5 mb-0.5">
+                    <Award className="w-2.5 h-2.5 text-amber-500" />
+                    <span className="text-[8px] font-black text-amber-500 uppercase tracking-widest leading-none">
+                      Partner d'Eccellenza
+                    </span>
+                  </div>
+                  <div className="mb-0.5">
+                    <StarRating value={sponsorPoi.rating} size="w-2 h-2" showValue={false} />
+                  </div>
+                  <h4 className="text-white font-bold text-sm truncate leading-none mb-1">
+                    {sponsorPoi.name}
+                  </h4>
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (diaryClosing) return;
+                    openModal('add', { poi: sponsorPoi });
+                  }}
+                  disabled={diaryClosing}
+                  aria-label={
+                    isSponsorInItinerary
+                      ? 'Partner già in itinerario'
+                      : "Aggiungi partner all'itinerario"
+                  }
+                  className={`relative z-[1] pointer-events-auto p-2 rounded-xl transition-all shadow-lg border flex items-center justify-center w-9 h-9 ${isSponsorInItinerary ? 'bg-emerald-600 border-emerald-500 text-white' : 'bg-amber-600 border-amber-500 text-white active:scale-95'}`}
+                >
+                  {isSponsorInItinerary ? (
+                    <Check className="w-4 h-4" />
+                  ) : (
+                    <Plus className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
+
+          <button
+            type="button"
+            className="flex min-h-12 w-full shrink-0 cursor-pointer items-center justify-center border-t border-b border-slate-800 bg-slate-900 px-4 pb-safe pointer-events-auto shadow-[0_-8px_24px_rgba(0,0,0,0.45)] transition-colors active:bg-slate-800"
+            onClick={() => {
+              if (diaryClosing) return;
+              setMobileDiaryFullScreen?.(false);
+            }}
+            disabled={diaryClosing}
+            aria-label="Nascondi Diario"
+          >
+            <div className="flex items-center gap-3">
+              <ChevronDown className="w-5 h-5 text-amber-500 shrink-0" />
+              <span className="font-handwriting text-xl font-bold text-white pt-1">
+                Nascondi Diario
+              </span>
+              <ChevronDown className="w-5 h-5 text-amber-500 shrink-0" />
+            </div>
+          </button>
+        </div>
       </div>
     );
   }

@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useEffect, useMemo, useState } from 'react';
+import { useId, useState } from 'react';
 import {
   COLOR_TOKENS,
   EFFECT_TOKENS,
@@ -12,6 +12,7 @@ import {
   WEIGHT_TOKENS,
 } from '../../../data/system/designTokens';
 import type { StyleRule } from '../../../types/designSystem';
+import { isDiaryQuoteKey } from '../../../utils/quoteText';
 import { sanitizeUtilityCssClass, validateUtilityCssClass } from './utilityCssValidation';
 
 // --- Props ---
@@ -36,15 +37,14 @@ interface SelectControlProps {
 }
 
 const SelectControl: React.FC<SelectControlProps> = ({ label, value, options, onChange }) => {
+  const selectId = useId();
   const isCustom = Boolean(value && !options.includes(value));
+  const showEmpty = value === '' && !options.includes('');
 
   return (
     <div>
       <div className="flex items-center gap-1.5 mb-1">
-        <label
-          htmlFor="fld-admin-design-styleeditor-tsx-l44"
-          className="text-xs font-semibold text-slate-400 uppercase"
-        >
+        <label htmlFor={selectId} className="text-xs font-semibold text-slate-400 uppercase">
           {label}
         </label>
         {isCustom && (
@@ -57,11 +57,12 @@ const SelectControl: React.FC<SelectControlProps> = ({ label, value, options, on
         )}
       </div>
       <select
-        id="fld-admin-design-styleeditor-tsx-l44"
+        id={selectId}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="w-full bg-slate-800 border border-slate-700 rounded-md p-2 text-sm text-slate-200 focus:ring-indigo-500 focus:border-indigo-500"
+        className="w-full min-h-11 bg-slate-800 border border-slate-700 rounded-md px-2 py-1.5 text-sm text-slate-200 focus:ring-indigo-500 focus:border-indigo-500"
       >
+        {showEmpty && <option value="">Nessun valore</option>}
         {isCustom && <option value={value}>{value}</option>}
         {options.map((opt) => (
           <option key={opt} value={opt}>
@@ -80,18 +81,36 @@ const SelectControl: React.FC<SelectControlProps> = ({ label, value, options, on
 // orchestrata da SideEditorPanel in DesignSystemSettings.
 
 const StyleEditor: React.FC<StyleEditorProps> = ({ rule, onChange }) => {
-  const [utilityDraft, setUtilityDraft] = useState(rule?.css_class ?? '');
-  const [utilityError, setUtilityError] = useState<string | null>(null);
+  const componentKey = rule?.component_key ?? '';
+  const persistedClass = rule?.css_class ?? '';
+  const [utilityState, setUtilityState] = useState(() => ({
+    componentKey,
+    persistedClass,
+    draft: persistedClass,
+    error: null as string | null,
+  }));
+  const utilityFieldId = useId();
+  const utilityErrorId = useId();
+  const previewFieldId = useId();
 
-  useEffect(() => {
-    setUtilityDraft(rule?.css_class ?? '');
-    setUtilityError(null);
-  }, [rule?.component_key, rule?.css_class]);
+  // Il draft segue il valore persistito solo quando cambia il componente o css_class.
+  // Avviene nel render, non in un effect: il draft non resta indietro di un frame,
+  // StrictMode non rilancia il commit e un draft in corso sopravvive finché quelle chiavi restano.
+  if (
+    utilityState.componentKey !== componentKey ||
+    utilityState.persistedClass !== persistedClass
+  ) {
+    setUtilityState({
+      componentKey,
+      persistedClass,
+      draft: persistedClass,
+      error: null,
+    });
+  }
 
-  const utilityClasses = useMemo(
-    () => (rule?.css_class ?? '').trim().split(/\s+/).filter(Boolean),
-    [rule?.css_class],
-  );
+  const utilityDraft = utilityState.draft;
+  const utilityError = utilityState.error;
+  const draftClasses = utilityDraft.trim().split(/\s+/).filter(Boolean);
 
   if (!rule) {
     return (
@@ -109,12 +128,14 @@ const StyleEditor: React.FC<StyleEditorProps> = ({ rule, onChange }) => {
     const sanitized = sanitizeUtilityCssClass(raw);
     const validation = validateUtilityCssClass(sanitized);
     if (!validation.valid) {
-      setUtilityError(validation.message ?? 'Utility non valida');
-      setUtilityDraft(rule.css_class ?? '');
+      setUtilityState((prev) => ({
+        ...prev,
+        error: validation.message ?? 'Utility non valida',
+        draft: rule.css_class ?? '',
+      }));
       return;
     }
-    setUtilityError(null);
-    setUtilityDraft(sanitized);
+    setUtilityState((prev) => ({ ...prev, error: null, draft: sanitized }));
     handleFieldChange('css_class', sanitized);
   };
 
@@ -123,25 +144,30 @@ const StyleEditor: React.FC<StyleEditorProps> = ({ rule, onChange }) => {
   };
 
   const handleUtilityInput = (value: string) => {
-    setUtilityDraft(value);
-    const validation = validateUtilityCssClass(value);
-    setUtilityError(validation.valid ? null : (validation.message ?? 'Utility non valida'));
+    const validation = validateUtilityCssClass(sanitizeUtilityCssClass(value));
+    setUtilityState((prev) => ({
+      ...prev,
+      draft: value,
+      error: validation.valid ? null : (validation.message ?? 'Utility non valida'),
+    }));
   };
 
   const toggleUtilityPreset = (preset: string) => {
-    const next = utilityClasses.includes(preset)
-      ? utilityClasses.filter((c) => c !== preset)
-      : [...utilityClasses, preset];
+    const next = draftClasses.includes(preset)
+      ? draftClasses.filter((c) => c !== preset)
+      : [...draftClasses, preset];
     applyUtilityClasses(next);
   };
 
+  const quoteEditor = isDiaryQuoteKey(rule.component_key);
+
   return (
-    <div className="bg-slate-900 p-6 rounded-lg space-y-8">
-      <div>
-        <h3 className="text-sm font-semibold text-slate-300 mb-4 border-b border-slate-700 pb-2">
+    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto bg-slate-900">
+      <div className="shrink-0">
+        <h3 className="text-sm font-semibold text-slate-300 mb-2 border-b border-slate-700 pb-1">
           Typography
         </h3>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+        <div className="grid grid-cols-2 lg:grid-cols-3 gap-x-3 gap-y-2">
           <SelectControl
             label="Font Family"
             value={rule.font_family ?? ''}
@@ -193,22 +219,23 @@ const StyleEditor: React.FC<StyleEditorProps> = ({ rule, onChange }) => {
         </div>
       </div>
 
-      <div>
-        <h3 className="text-sm font-semibold text-slate-300 mb-4 border-b border-slate-700 pb-2">
+      <div className="shrink-0">
+        <h3 className="text-sm font-semibold text-slate-300 mb-2 border-b border-slate-700 pb-1">
           Utility Classes (css_class)
         </h3>
-        <p className="text-xs text-slate-500 mb-3">
+        <p className="text-xs text-slate-500 mb-2">
           Layout, spacing, sizing e radius. Non usare i campi typography per utility Tailwind.
         </p>
-        <div className="flex flex-wrap gap-2 mb-4">
+        <div className="mb-2 flex gap-1.5 overflow-x-auto lg:flex-wrap lg:overflow-visible">
           {UTILITY_CSS_PRESETS.map((preset) => {
-            const active = utilityClasses.includes(preset);
+            const active = draftClasses.includes(preset);
             return (
               <button
                 key={preset}
                 type="button"
+                aria-pressed={active}
                 onClick={() => toggleUtilityPreset(preset)}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-mono border transition-colors ${active ? 'bg-indigo-600/30 border-indigo-500 text-indigo-200' : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-white'}`}
+                className={`inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md border px-2.5 py-1 font-mono text-[11px] transition-colors ${active ? 'border-indigo-500 bg-indigo-600/30 text-indigo-200' : 'border-slate-700 bg-slate-800 text-slate-400 hover:text-white'}`}
               >
                 {preset}
               </button>
@@ -216,22 +243,26 @@ const StyleEditor: React.FC<StyleEditorProps> = ({ rule, onChange }) => {
           })}
         </div>
         <label
-          htmlFor="fld-admin-design-styleeditor-tsx-l212"
+          htmlFor={utilityFieldId}
           className="block text-xs font-semibold text-slate-400 mb-1 uppercase"
         >
           css_class
         </label>
         <input
-          id="fld-admin-design-styleeditor-tsx-l212"
+          id={utilityFieldId}
           type="text"
           value={utilityDraft}
+          aria-invalid={utilityError ? true : undefined}
+          aria-describedby={utilityError ? utilityErrorId : undefined}
           onChange={(e) => handleUtilityInput(e.target.value)}
           onBlur={(e) => commitUtilityDraft(e.target.value)}
           placeholder="es. shrink-0 mb-2 p-3 rounded-xl w-8 h-8"
-          className={`w-full bg-slate-800 border rounded-md p-2 text-sm text-slate-200 font-mono placeholder-slate-500 focus:ring-indigo-500 focus:border-indigo-500 ${utilityError ? 'border-red-500' : 'border-slate-700'}`}
+          className={`w-full min-h-11 bg-slate-800 border rounded-md px-2 py-1.5 text-sm text-slate-200 font-mono placeholder-slate-500 focus:ring-indigo-500 focus:border-indigo-500 ${utilityError ? 'border-red-500' : 'border-slate-700'}`}
         />
         {utilityError ? (
-          <p className="text-xs text-red-400 mt-1">{utilityError}</p>
+          <p id={utilityErrorId} className="text-xs text-red-400 mt-1">
+            {utilityError}
+          </p>
         ) : (
           <p className="text-[10px] text-slate-500 mt-1">
             Bloccati: position, z-index, overflow, transform, valori arbitrari [...]
@@ -239,21 +270,39 @@ const StyleEditor: React.FC<StyleEditorProps> = ({ rule, onChange }) => {
         )}
       </div>
 
-      <div>
+      <div className={quoteEditor ? 'flex min-h-32 flex-1 flex-col' : 'shrink-0'}>
         <label
-          htmlFor="fld-admin-design-styleeditor-tsx-l233"
-          className="block text-xs font-semibold text-slate-400 mb-1 uppercase"
+          htmlFor={previewFieldId}
+          className="mb-1 block shrink-0 text-xs font-semibold text-slate-400 uppercase"
         >
           Preview Text
         </label>
-        <input
-          id="fld-admin-design-styleeditor-tsx-l233"
-          type="text"
-          value={rule.preview_text ?? ''}
-          onChange={(e) => handleFieldChange('preview_text', e.target.value)}
-          className="w-full bg-slate-800 border border-slate-700 rounded-md p-2 text-sm text-slate-200 placeholder-slate-500 focus:ring-indigo-500 focus:border-indigo-500"
-          placeholder="Testo per l'anteprima..."
-        />
+        {quoteEditor ? (
+          <textarea
+            id={previewFieldId}
+            value={rule.preview_text ?? ''}
+            onChange={(e) => handleFieldChange('preview_text', e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') e.stopPropagation();
+            }}
+            className="min-h-0 w-full flex-1 resize-none overflow-auto whitespace-pre-wrap rounded-md border border-slate-700 bg-slate-800 px-2 py-1.5 text-sm text-slate-200 placeholder-slate-500 focus:border-indigo-500 focus:ring-indigo-500"
+            placeholder="Testo per l'anteprima..."
+          />
+        ) : (
+          <input
+            id={previewFieldId}
+            type="text"
+            value={rule.preview_text ?? ''}
+            onChange={(e) => handleFieldChange('preview_text', e.target.value)}
+            className="w-full min-h-11 bg-slate-800 border border-slate-700 rounded-md px-2 py-1.5 text-sm text-slate-200 placeholder-slate-500 focus:ring-indigo-500 focus:border-indigo-500"
+            placeholder="Testo per l'anteprima..."
+          />
+        )}
+        {quoteEditor ? (
+          <p className="mt-1 shrink-0 text-[10px] text-slate-500">
+            Invio inserisce una nuova riga.
+          </p>
+        ) : null}
       </div>
     </div>
   );

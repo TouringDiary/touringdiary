@@ -1,5 +1,13 @@
 # DOC 29: Sponsor Security Masterplan (SSOT)
 
+> **Contratto Gold regionale — migrazione `20261101194500` applicata sul remoto (verifica catalogo 2026-11-02/03).**
+> `sponsors.region_id` (`uuid` null, FK `regions(id)` ON DELETE RESTRICT) è la relazione territoriale di `plans.type = REGIONAL_ACTIVITY`.
+> La vetrina pubblica include il Gold delle città pubblicate di quella regione anche se `city_id` è nullo. I piani locali restano su `city_id`.
+> Il cambio esplicito di regione non è implementato.
+> `src/types/supabase.ts` allinea la colonna in locale (nota di allineamento): non è una rigenerazione ufficiale dal database remoto.
+> `delete_city_admin` (corpo post-Gold) scrive `pois_staging.orphan_city_tag` nella stessa transazione e non azzera `content_reports.city_id`. Il client non lo anticipa.
+> Smoke di cancellazione città / scollegamento Gold e E2E vetrina regionale: **non eseguiti** in questa fase.
+
 > **Single Source of Truth (SSOT)** dell'intero dominio Sponsor.
 > Ogni analisi, verifica SQL, decisione architetturale e modifica roadmap deve essere registrata **solo qui**.
 > **Nessuna implementazione inizia finché lo stato non è *Pronto per Implementazione*.**

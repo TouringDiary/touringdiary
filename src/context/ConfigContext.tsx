@@ -61,7 +61,7 @@ type ConfigContextType = {
   isLoading: boolean;
   isShellReady: boolean;
   isConfigFullyLoaded: boolean;
-  refreshConfig: () => Promise<void>;
+  refreshConfig: () => Promise<boolean>;
   updateSetting: (key: string, value: unknown) => Promise<void>;
   updateMultipleSettings: (settings: { key: string; value: unknown }[]) => Promise<void>;
 };
@@ -96,16 +96,18 @@ export const ConfigProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   /** S.2: shell never blocked — true from first paint. */
   const [isShellReady] = useState(true);
   const [isConfigFullyLoaded, setIsConfigFullyLoaded] = useState(false);
-  const loadInFlightRef = useRef<Promise<void> | null>(null);
+  const loadInFlightRef = useRef<Promise<boolean> | null>(null);
   const remoteDesignGenerationRef = useRef(0);
 
-  const loadConfig = useCallback(async (_options?: { showLoading?: boolean }) => {
+  const loadConfig = useCallback(async (_options?: { showLoading?: boolean }): Promise<boolean> => {
     if (loadInFlightRef.current) {
       return loadInFlightRef.current;
     }
 
-    const run = (async () => {
+    const run = (async (): Promise<boolean> => {
       console.log('[ConfigContext] S.2 loading settings (non-blocking shell)...');
+      const generation = ++remoteDesignGenerationRef.current;
+      let loaded = false;
 
       try {
         // S.2: shell is already ready (isShellReady). This await fills the settings cache;
@@ -116,7 +118,7 @@ export const ConfigProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           console.error(
             '[ConfigContext] Global settings cache load failed — config not fully loaded.',
           );
-          return;
+          return false;
         }
 
         // Phase A (S.1) — Snapshot + first-paint rules only. Own object; not mutated later.
@@ -146,6 +148,7 @@ export const ConfigProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setConfigs(phaseB);
         setIsConfigFullyLoaded(true);
         console.log('[ConfigContext] Config fully loaded (shell was already ready).');
+        loaded = true;
       } catch (error) {
         // S.2: shell stays ready (isShellReady); "fully loaded" means cache + Snapshot applied.
         // On failure the specialist bag was not published — keep isConfigFullyLoaded false so
@@ -153,32 +156,36 @@ export const ConfigProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         console.error('[ConfigContext] ERROR during loadConfig. Shell remains ready.', error);
       }
 
-      // Design remoto async — S.1; never gates shell.
-      const generation = ++remoteDesignGenerationRef.current;
-      void (async () => {
-        try {
-          const rules = await getDesignSystemRules({ force: true });
-          if (generation !== remoteDesignGenerationRef.current) return;
+      if (loaded) {
+        // Design remoto async — S.1; never gates shell.
+        // La generazione è già stata incrementata all'inizio: un carico successivo,
+        // anche fallito, rende obsoleto questo risultato.
+        void (async () => {
+          try {
+            const rules = await getDesignSystemRules({ force: true });
+            if (generation !== remoteDesignGenerationRef.current) return;
 
-          const remoteMap = rulesArrayToMap(rules);
-          setConfigs((prev) => {
-            const current = prev.design_system_rules ?? {};
-            if (designRulesMapsEqual(current, remoteMap)) {
-              console.log('[ConfigContext] Design remoto ≡ Snapshot — no UI override.');
-              return prev;
-            }
-            console.log('[ConfigContext] Design remoto differs — applying UI override.');
-            return applyDesignBag(prev, remoteMap);
-          });
-        } catch (e) {
-          console.warn('[ConfigContext] Design remoto fetch failed (non-blocking).', e);
-        }
-      })();
+            const remoteMap = rulesArrayToMap(rules);
+            setConfigs((prev) => {
+              const current = prev.design_system_rules ?? {};
+              if (designRulesMapsEqual(current, remoteMap)) {
+                console.log('[ConfigContext] Design remoto ≡ Snapshot — no UI override.');
+                return prev;
+              }
+              console.log('[ConfigContext] Design remoto differs — applying UI override.');
+              return applyDesignBag(prev, remoteMap);
+            });
+          } catch (e) {
+            console.warn('[ConfigContext] Design remoto fetch failed (non-blocking).', e);
+          }
+        })();
+      }
+      return loaded;
     })();
 
     loadInFlightRef.current = run;
     try {
-      await run;
+      return await run;
     } finally {
       if (loadInFlightRef.current === run) {
         loadInFlightRef.current = null;
@@ -190,9 +197,12 @@ export const ConfigProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     void loadConfig();
   }, [loadConfig]);
 
-  const refreshConfig = useCallback(async () => {
+  const refreshConfig = useCallback(async (): Promise<boolean> => {
     setIsConfigFullyLoaded(false);
-    await loadConfig();
+    const inFlight = loadInFlightRef.current;
+    if (inFlight) await inFlight;
+    setIsConfigFullyLoaded(false);
+    return loadConfig();
   }, [loadConfig]);
 
   const updateSetting = useCallback(
@@ -202,7 +212,12 @@ export const ConfigProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return;
       }
       await saveSetting(key, value);
-      await refreshConfig();
+      const refreshed = await refreshConfig();
+      if (!refreshed) {
+        throw new Error(
+          "Impostazione salvata. L'aggiornamento della configurazione non è riuscito.",
+        );
+      }
     },
     [refreshConfig],
   );
@@ -211,7 +226,12 @@ export const ConfigProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     async (settings: { key: string; value: unknown }[]) => {
       const validSettings = settings.filter((s) => s.key);
       await Promise.all(validSettings.map((s) => saveSetting(s.key, s.value)));
-      await refreshConfig();
+      const refreshed = await refreshConfig();
+      if (!refreshed) {
+        throw new Error(
+          "Impostazioni salvate. L'aggiornamento della configurazione non è riuscito.",
+        );
+      }
     },
     [refreshConfig],
   );

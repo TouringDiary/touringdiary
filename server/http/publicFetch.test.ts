@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import http from 'node:http';
+import https from 'node:https';
+import type { AddressInfo, LookupFunction } from 'node:net';
 import { test } from 'node:test';
 import {
   createPinnedLookup,
@@ -102,8 +105,15 @@ test('il lookup della connessione usa solo l’indirizzo già verificato', async
   });
   const chosen = await new Promise<{ address: string; family: number }>((resolve, reject) => {
     lookup('cdn.example', {}, (error, address, family) => {
-      if (error) reject(error);
-      else resolve({ address, family });
+      if (error) {
+        reject(error);
+        return;
+      }
+      if (typeof address !== 'string' || typeof family !== 'number') {
+        reject(new Error('attesa modalità single-address'));
+        return;
+      }
+      resolve({ address, family });
     });
   });
   assert.equal(calls, 1);
@@ -119,6 +129,127 @@ test('il lookup della connessione usa solo l’indirizzo già verificato', async
     });
   });
   assert.equal(error.code, 'ENETUNREACH');
+});
+
+test('con options.all=true la callback riceve un array di { address, family }', async () => {
+  const lookup = createPinnedLookup(async () => [
+    { address: '1.1.1.1', family: 4 },
+    { address: '1.0.0.1', family: 4 },
+  ]);
+  const addresses = await new Promise<readonly { address: string; family: number }[]>(
+    (resolve, reject) => {
+      lookup('cdn.example', { all: true }, (error, result) => {
+        if (error) {
+          reject(error);
+          return;
+        }
+        if (!Array.isArray(result)) {
+          reject(new Error('attesa modalità all'));
+          return;
+        }
+        resolve(result);
+      });
+    },
+  );
+  assert.deepEqual(addresses, [{ address: '1.1.1.1', family: 4 }]);
+
+  const rebound = createPinnedLookup(async () => [
+    { address: '8.8.8.8', family: 4 },
+    { address: '10.0.0.1', family: 4 },
+  ]);
+  const failure = await new Promise<NodeJS.ErrnoException>((resolve) => {
+    rebound('cdn.example', { all: true }, (error) => {
+      resolve(error ?? new Error('atteso'));
+    });
+  });
+  assert.equal(failure.code, 'ENETUNREACH');
+});
+
+test('https.request invoca createPinnedLookup con all=true e riceve un array, senza uscire in rete', async () => {
+  let sawAll = false;
+  let secondArgIsArray = false;
+  const pinned = createPinnedLookup(async () => [{ address: '1.1.1.1', family: 4 }]);
+  const lookup: LookupFunction = (hostname, options, callback) => {
+    pinned(hostname, options, (error, address, family) => {
+      sawAll = options.all === true;
+      secondArgIsArray = Array.isArray(address);
+      assert.equal(error, null);
+      assert.ok(Array.isArray(address));
+      assert.deepEqual(address, [{ address: '1.1.1.1', family: 4 }]);
+      const stop: NodeJS.ErrnoException = new Error('stop-after-pinned-lookup');
+      stop.code = 'ECONNRESET';
+      callback(stop, address, family);
+    });
+  };
+
+  const requestError = await new Promise<NodeJS.ErrnoException>((resolve, reject) => {
+    const req = https.request(
+      { hostname: 'pin-test.example', path: '/', method: 'GET', lookup },
+      () => reject(new Error('risposta HTTPS non attesa')),
+    );
+    req.on('error', (error: Error) => {
+      resolve(error);
+    });
+    req.end();
+  });
+
+  assert.equal(sawAll, true);
+  assert.equal(secondArgIsArray, true);
+  assert.equal(requestError.code, 'ECONNRESET');
+});
+
+test('https.request con createPinnedLookup resta fail-closed sul loopback', async () => {
+  const lookup = createPinnedLookup(async () => [{ address: '127.0.0.1', family: 4 }]);
+  const requestError = await new Promise<NodeJS.ErrnoException>((resolve, reject) => {
+    const req = https.request(
+      { hostname: 'pin-loopback.example', path: '/', method: 'GET', lookup },
+      () => reject(new Error('risposta HTTPS non attesa su loopback')),
+    );
+    req.on('error', (error: Error) => {
+      resolve(error);
+    });
+    req.end();
+  });
+  assert.equal(requestError.code, 'ENETUNREACH');
+});
+
+test('http.request locale accetta il formato callback all=true usato dal pinned lookup', async () => {
+  const server = http.createServer((_req, res) => {
+    res.statusCode = 200;
+    res.end('pinned-ok');
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  try {
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('listen address');
+    const { port } = address as AddressInfo;
+    const lookup: LookupFunction = (_hostname, options, callback) => {
+      if (options.all === true) {
+        callback(null, [{ address: '127.0.0.1', family: 4 }]);
+        return;
+      }
+      callback(null, '127.0.0.1', 4);
+    };
+    const body = await new Promise<string>((resolve, reject) => {
+      http
+        .get({ hostname: 'pin.local', port, path: '/', lookup }, (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (chunk: Buffer) => {
+            chunks.push(chunk);
+          });
+          res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+        })
+        .on('error', reject);
+    });
+    assert.equal(body, 'pinned-ok');
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
 });
 
 test('consuma il redirect e rifiuta una destinazione privata', async () => {

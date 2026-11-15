@@ -2,26 +2,26 @@
 
 > **Documento di riferimento permanente** per la gestione immagini di Personaggi famosi e POI in Touring Diary.  
 > **Tipo:** decisioni approvate, obiettivi futuri, policy progettuali.  
-> **Non descrive** lo stato implementativo del codice — per quello vedere `AI_IMAGE_MANAGEMENT_AUDIT.md`.  
-> **Ultimo aggiornamento:** 2026-09-28 (D-CONS-36 — verifica Supabase `submit_community_poi` chiusa)
+> **Non descrive** lo stato implementativo del codice.  
+> **Ultimo aggiornamento delle decisioni:** 2026-10-11 (Appendice Q: ricerca Wikimedia solo manuale, salvataggi degli utenti, foto di prova).  
+> **Gerarchia documentale, vigente dal 2026-10-11:** questo file è la fonte delle decisioni. L’unico registro del delta e dello stato operativo è `AI_IMAGE_MANAGEMENT_REQUIREMENTS_RECONCILIATION.md` (incluso l’aggiornamento di stato 2026-11-03 sulle migrazioni applicate: non sostituisce le decisioni sotto). Audit, analisi, piani di chiusura, macrofasi e matrici di test non sono un secondo registro.
 
-> ## ⚠️ REGOLA OBBLIGATORIA — LETTURA CONGIUNTA
+> ## Regola di lettura vigente
 >
-> **PRIMA DI QUALSIASI SVILUPPO** relativo alla gestione immagini devono essere consultati **insieme**:
+> Prima di uno sviluppo sulle immagini si leggono, in quest’ordine:
 >
-> 1. `AI_IMAGE_MANAGEMENT_MASTER_PLAN.md`
-> 2. `AI_IMAGE_MANAGEMENT_AUDIT.md`
-> 3. Il file **`AI_IMAGE_MANAGEMENT_MACROFASE_N_FILES.md`** della macrofase corrente
-> 4. **`AI_IMAGE_MANAGEMENT_CONSOLIDATION_EXECUTION_ANALYSIS_2026-09-27.md`** + **`AI_IMAGE_MANAGEMENT_CONSOLIDATION_DEEP_ANALYSIS_2026-09-27_v5.md`** (decisioni consolidate post-MF5 — **Appendice G**)
+> 1. questo Master Plan, per la decisione e il vincolo;
+> 2. `AI_IMAGE_MANAGEMENT_REQUIREMENTS_RECONCILIATION.md`, per il delta, il gap e il criterio di accettazione.
 >
-> I tre documenti devono essere **interpretati congiuntamente**.
-> - Il **Master Plan** definisce decisioni e obiettivi approvati.
-> - L'**Audit** descrive lo stato tecnico reale del repository e la progettazione preliminare.
-> - Il file **MACROFASE_N_FILES** definisce file e ambiti tecnici della macrofase corrente.
+> Un requisito che sta solo nel Master Plan non si ignora perché il registro non lo ripete: va aggiunto al registro. Un conflitto fra due decisioni di questo file non si risolve nel registro scegliendo il codice. Si marca bloccato.
 >
-> **Nessuno dei tre documenti deve essere interpretato isolatamente.**
+> L’audit del 2026-09-19, le macrofasi e le analisi del 2026-09-27 restano contesto e perimetro storico. Non descrivono lo stato operativo corrente.
 >
-> **Workflow pre-sviluppo:** (1) leggere i tre documenti → (2) technical design della macrofase → (3) verificare DB/RPC/RLS/Storage → (4) verificare perimetro file → (5) presentare cosa si intende modificare → (6) **attendere approvazione** → (7) solo dopo iniziare **SVILUPPO**. Ogni macrofase: **SVILUPPO** → **TEST** → E2E; non passare alla macrofase successiva senza TEST accettabile della precedente.
+> Se un capitolo anteriore al 2026-10-11 parla di recupero automatico o di pipeline il più possibile automatica, non autorizza ad avviare una ricerca Wikimedia da soli. L’avvio è solo manuale: Appendice Q.1. «Automatico» resta per i controlli di licenza e per il divieto di pubblicare senza toggle.
+
+> ## Storico — regola di lettura fino al 2026-10-10 (non vigente)
+>
+> Fino a quella data il pre-sviluppo chiedeva di leggere insieme questo file, `AI_IMAGE_MANAGEMENT_AUDIT.md`, la macrofase corrente e le due analisi del 2026-09-27, e indicava l’audit come stato tecnico reale. Quella istruzione è sostituita dalla regola vigente. Il testo delle decisioni sotto non cambia.
 
 ---
 
@@ -44,7 +44,7 @@ Esiste perché la gestione immagini di Touring Diary tocca simultaneamente:
 - rischio legale e di diritti (copyright, licenze, diritti di immagine, beni culturali).
 
 **Fonte di verità per:** cosa vogliamo costruire e perché.  
-**Non è fonte di verità per:** cosa esiste già nel codice (vedi Audit).
+**Non è fonte di verità per:** cosa esiste già nel codice. Quello stato è solo in `AI_IMAGE_MANAGEMENT_REQUIREMENTS_RECONCILIATION.md`. L’audit del 2026-09-19 non va più usato come stato corrente.
 
 ---
 
@@ -406,7 +406,7 @@ P18 (proprietà Wikidata "immagine") è identificato come **strumento utile** pe
 
 **Stato attuale:** integrazione Wikidata/P18 **non esistente** nel codice — attività **futura da costruire** (§38 **Macrofase 4**). Non va trattata come funzionalità già implementata.
 
-**Flusso progettuale approvato (D64 — conferma Admin obbligatoria):**
+**Flusso progettuale approvato (D64 — conferma Admin obbligatoria).** La riga «ricerca automatica» qui sotto è storia del 2026-09-15. Dal 2026-10-11, Appendice Q.1, quella ricerca non parte da sola: la avvia l’amministratore. Il resto del flusso (conferma, licenza, niente pubblicazione automatica) resta.
 
 ```
 Personaggio o POI
@@ -710,6 +710,18 @@ Il Master Plan esprime come obiettivo una **Libreria Media completa e funzionant
 ### 16.3 Stato attuale (riferimento Audit)
 
 Oggi esiste la sezione Admin **"Libreria Media"** (`AdminAssetLibrary`) con tab per cartelle Storage. **Non** equivale ancora al catalogo amministrativo completo sopra — vedi Audit (PEOPLE PORTRAITS ≠ galleria completa personaggi).
+
+Il 2026-10-11 il cestino di quelle cartelle non è una cancellazione accertata. §16.2 chiede di correggere ciò che non funziona. Il contratto della cancellazione di una foto di catalogo resta CANCELLA FOTO (`hard_delete_media_photo`): solo Admin All, senza togliere un file ancora usato da un’altra entità, con lo storico che resta. I dieci tab e il punto in cui il cestino si ferma sono nel registro, REQ-LIBRARY. Non è una regola nuova.
+
+### 16.5 Tre comandi distinti (2026-10-12)
+
+Nella libreria e sugli utilizzi i tre gesti non si confondono.
+
+- Una **X** toglie l’immagine da quel solo utilizzo. Non cancella il file se un altro utilizzo lo tiene. Non è il cestino.
+- Un’icona di **archivio**, come l’archivio della posta, accantona. Non è la cancellazione definitiva. Vale D13: ciò che è scartato non si distrugge con questo gesto.
+- Il **cestino** cancella davvero il file nello Storage e i riferimenti che la cancellazione deve togliere. Solo Admin All. Prima elenca tutti gli utilizzi. Se dopo la cancellazione un oggetto pubblicato non ha più l’immagine che gli serve per stare pubblicato, quell’oggetto passa in bozza, o nello stato già previsto che lo toglie dal pubblico. Se un passaggio fallisce, lo schermo non dice che è andata a buon fine.
+
+Il cestino delle cartelle Storage, oggi, non rispetta questo contratto. Il dettaglio è nel registro, REQ-LIBRARY. Non è una regola diversa da CANCELLA FOTO per le foto di catalogo: è il completamento di quel contratto, più i file di cartella che non hanno una riga di catalogo.
 
 ### 16.4 Prima di aggiungere tab "Personaggi"
 
@@ -1055,7 +1067,7 @@ L'Admin deve poter:
 | D61 | **Alert Admin** altri utilizzi (stesso personaggio altre città; stessa foto altre associazioni) — informativo, non azione automatica | ✅ Approvata — revisione 2026-09-15 |
 | D62 | ~~Nessuna licenza prodotto AI~~ **SUPERATA** — sostituita da **D78** (CC BY 4.0 riuso terzi) | ✅ Superata 2026-09-16 |
 | D63 | **AI generazione immagine** esclusa per POI e Santo Patrono oggi; architettura comune predisposta | ✅ Confermata — revisione 2026-09-15 |
-| D64 | **Wikidata:** ricerca automatica + proposta + **conferma Admin**; P18 ≠ autorizzazione automatica | ✅ Approvata — revisione 2026-09-15 |
+| D64 | **Wikidata:** ricerca automatica + proposta + **conferma Admin**; P18 ≠ autorizzazione automatica. La parte «ricerca automatica» è **superata** dall’Appendice Q.1 (2026-10-11): la ricerca parte solo su richiesta dell’amministratore. Restano la conferma e il divieto di pubblicazione automatica. | ✅ Approvata — revisione 2026-09-15; avvio automatico superato 2026-10-11 |
 | D65 | **Placeholder Personaggi:** specifico per macro-categoria + **PLACEHOLDER GENERALE** fallback dinamico | ✅ Approvata — revisione 2026-09-15 |
 | D66 | Distinzione esplicita **foto reale / AI / placeholder** — integrare `image_is_placeholder` o equivalente strutturale | ✅ Approvata — revisione 2026-09-15 |
 | D67 | **Media Library** = catalogo immagini + relazioni utilizzo entità | ✅ Approvata — revisione 2026-09-15 |
@@ -1069,7 +1081,7 @@ L'Admin deve poter:
 | D77 | **RLS/accesso:** gestione asset Admin; lettura public secondo pubblicazione/associazione; evidenza segnalazione privata (§41.5) | ✅ Chiusa — revisione 2026-09-15 |
 | D69 | **Guest OTP** — funzionalità approvata (email + OTP guest senza registrazione manuale); implementazione tecnica demandata (Supabase nativo preferito) | ✅ Chiusa funzionalmente — revisione 2026-09-15 |
 | D70 | **Evidenza fotografica segnalata** — conservazione **permanente** insieme alla segnalazione; immagine esatta sempre consultabile; **non** solo URL | ✅ Chiusa funzionalmente — revisione 2026-09-15 |
-| D71 | **Backfill legacy** — necessario con strategia **tecnicamente più sicura**; batch/lazy/dual-write = dettaglio progettazione, non scelta Paolo | ✅ Chiusa funzionalmente — revisione 2026-09-15 |
+| D71 | **Backfill legacy** — se serve, solo per contenuti validi, con la strategia tecnicamente più sicura. Le foto di prova non si migrano: si eliminano (Appendice Q.3). Il backfill non è stato eseguito in audit. | Chiusa come idea il 2026-09-15; perimetro Q.3/Q.4 il 2026-10-11; esecuzione non dimostrata |
 | D78 | **Licenza immagini AI generate da TD:** riuso terzi consentito sotto **CC BY 4.0**; attribuzione a **Touring Diary** + indicazione licenza + link fonte quando appropriato (§12.1) | ✅ Chiusa — 2026-09-16 |
 | D79 | **Foto reali — auto-approvazione licenza:** solo **CC BY 4.0** ammette percorso automatico; altre licenze **registrate**, **non scartate**, valutazione **manuale** Admin + placeholder (§7, §6) | ✅ Chiusa — 2026-09-16 |
 | D80 | **Pipeline verifica foto reali:** checklist **per-step** tracciabile (OK/VERIFICATO · NON VERIFICATO · DUBBIO · BLOCCATO · NON APPLICABILE); CC BY 4.0 **necessaria ma non sufficiente**; risultato finale derivato dagli step (§6.3) | ✅ Chiusa — 2026-09-16 |
@@ -1082,7 +1094,7 @@ L'Admin deve poter:
 | D88 | **Segnalazioni:** canale **unico** = modale **Segnala abuso**; **nessuna** email pubblica/contatto esterno/configurabile Admin (§31.10); guest: email **nel modale** + OTP = identificazione segnalante (**D85**) | ✅ Chiusa — 2026-09-16 |
 | D89 | **Placeholder Personaggi (Q9):** decisione funzionale **chiusa** — estendere **Asset Globali** (placeholder esistenti **invariati** + categoria + Personaggio Generico); materiale grafico = sviluppo MF1 (§13) | ✅ Chiusa — 2026-09-16 |
 | D90 | **Atomicità end-to-end** aggiornamento entità + associazioni immagine nella **stessa operazione applicativa** — requisito architetturale definitivo; **≠** dual-write §42.15; soluzione **post-MF5** salvo approvazione esplicita di anticipo (§42.16) | ✅ Chiusa (requisito) — 2026-09-19 |
-| D-CONS-01 | **Magic Add** resta; **non** assegna foto città; **non** usa `global_settings.hero_image` | ✅ Chiusa — Appendice G / Execution §35.1 — 2026-09-27 |
+| D-CONS-01 | **Magic Add** resta; **non** assegna foto città; **non** usa `global_settings.hero_image`; dal 2026-10-11 **non** avvia la ricerca Wikimedia (Q.1) | ✅ Chiusa — Appendice G; ricerca Q.1 |
 | D-CONS-02 | **Applica Header** decommission; `hero_image` globale rimosso solo dopo zero consumer | ✅ Chiusa — Appendice G §G.2 — 2026-09-27 |
 | D-CONS-03 | **Notifica Sponsor** sospensione: testo definitivo + anteprime + 1 notifica/operazione | ✅ Chiusa — Appendice G §G.4 — 2026-09-27 |
 | D-CONS-04 | **INT-13** (`registerAiGeneratedPortraitAsset`) approvato per rimozione | ✅ Chiusa — Appendice G §G.5 — 2026-09-27 |
@@ -1092,17 +1104,17 @@ L'Admin deve poter:
 | D-CONS-08 | **Legacy photo reports** (test) — eliminazione completa; `content_reports` SoT | ✅ Chiusa — Appendice H §H.2 |
 | D-CONS-09 | **Patron save** — dati OK se foto fallisce; messaggio Admin; cascata D-22 | ✅ Chiusa — Appendice H §H.3 |
 | D-CONS-10 | **Wikimedia POI + Patrono** — stesso percorso sicurezza Personaggi | ✅ Chiusa — Appendice H §H.4 |
-| D-CONS-11 | **POI discovery foto reale** automatica (Wikidata/Commons, no AI search) | ✅ Chiusa — Appendice H §H.5 |
+| D-CONS-11 | **POI discovery foto reale** (Wikidata/Commons, no AI search). L’avvio automatico è **superato** da Q.1. Resta la ricerca manuale, distinta dall’AI. | Storia — avvio automatico **superato** Appendice Q.1 |
 | D-CONS-12 | **Sospensione foto** — cascata automatica D-22 + notifica Sponsor | ✅ Chiusa — Appendice H §H.6 |
 | D-CONS-13 | **Link fonte Wikimedia** — `source_url` + UI Admin | ✅ Chiusa — Appendice H §H.7 |
-| D-CONS-14 | **POI** — discovery foto reale (batch + manuale `API WIKIMEDIA`), orchestratore unico | ✅ Chiusa — Appendice I §I.1 |
+| D-CONS-14 | **POI** — discovery foto reale. Il batch automatico è **superato** da Q.1. Restano il comando manuale `API WIKIMEDIA` e l’orchestratore unico. | Storia — batch **superato** Appendice Q.1 |
 | D-CONS-15 | **POI** — toggle Wikimedia default OFF; foto in sistema ≠ foto pubblica | ✅ Chiusa — Appendice I §I.2 |
-| D-CONS-16 | **POI auto-discovery** — superati tutti i controlli → salvataggio automatico; **non** foto pubblica senza toggle ON + D-22 | ✅ Chiusa — Appendice J §J.1 — 2026-09-27 |
+| D-CONS-16 | **POI auto-discovery** — superati tutti i controlli → salvataggio automatico; **non** foto pubblica senza toggle ON + D-22. L’avvio automatico è **superato** da Q.1. Resta: un salvataggio non è pubblicazione. | Storia 2026-09-27 — avvio **superato** Appendice Q.1 |
 | D-CONS-17 | **API WIKIMEDIA** — proposta «migliore» da criteri pipeline (score, licenza, confidence); import solo post-scelta Admin | ✅ Chiusa — Appendice J §J.2 |
-| D-CONS-18 | **Trigger discovery POI** — A nascita, B `SEND TO DB (BOZZE)`, C Bonifica; D manuale; **NO** Osservatorio | ✅ Chiusa — Appendice J §J.3 |
+| D-CONS-18 | **Trigger discovery POI** — A nascita, B `SEND TO DB (BOZZE)`, C Bonifica; D manuale; **NO** Osservatorio. A, B e C **superati** da Q.1. Resta D. | Storia 2026-09-27 — avvio automatico **superato** Appendice Q.1 |
 | D-CONS-19 | **Pipeline Wikimedia POI** — quattro attivazioni, un orchestratore, stesso percorso sicurezza Personaggi | ✅ Chiusa — Appendice J §J.4 |
 | D-CONS-20 | **City delete Personaggi** — CONSERVA ORFANO **oppure** CANCELLA (non più sempre cancellati) | ✅ Chiusa — Appendice J §J.5 |
-| D-CONS-21 | **Copertina Hero città** — discovery Wikimedia (auto + manuale), **stessa pipeline** sicurezza POI/Persona | ✅ Chiusa — Appendice K §K.1 — 2026-09-27 |
+| D-CONS-21 | **Copertina Hero città** — discovery Wikimedia (auto + manuale), **stessa pipeline** sicurezza POI/Persona. L’auto è **superato** da Q.1. Resta il manuale. | Storia 2026-09-27 — avvio automatico **superato** Appendice Q.1 |
 | D-CONS-22 | **Toggle Wikimedia Hero città** — per-città, default OFF; meccanismo analogo POI §37.2 (non toggle globale) | ✅ Chiusa — Appendice K §K.2 |
 | D-CONS-23 | **Reset Img** — **NON** trigger discovery Wikimedia POI | ✅ Chiusa — Appendice L §L.1 — 2026-09-27 |
 | D-CONS-24 | **+ Città Manuale** — **NON** trigger auto Wikimedia Hero | ✅ Chiusa — Appendice L §L.2 |
@@ -1112,12 +1124,16 @@ L'Admin deve poter:
 | D-CONS-28 | **Salva modifica POI** — **NON** attiva discovery Wikimedia automatica | ✅ Chiusa (PO) — Appendice O §O.1 — 2026-09-27 |
 | D-CONS-29 | **Auto-Fix Tax** — **NON** attiva discovery Wikimedia automatica | ✅ Chiusa (PO) — Appendice O §O.1 |
 | D-CONS-30 | **Pubblica / Bozza** (bulk status) — **NON** attiva discovery Wikimedia automatica | ✅ Chiusa (PO) — Appendice O §O.1 |
-| D-CONS-31 | **Flash AI Discovery** — **DEVE** attivare discovery Wikimedia su **ogni nuovo POI** creato | ✅ Chiusa (PO) — Appendice O §O.2 |
-| D-CONS-32 | **Analisi Regionale AI** — **DEVE** attivare discovery Wikimedia su **ogni nuovo POI** creato | ✅ Chiusa (PO) — Appendice O §O.2 |
-| D-CONS-33 | **Magic Add** — **DEVE** attivare discovery Wikimedia su **ogni nuovo POI** creato dal flusso | ✅ Chiusa (PO) — Appendice O §O.2 |
+| D-CONS-31 | **Flash AI Discovery** — il 2026-09-27 doveva attivare la discovery su ogni nuovo POI. **Non più.** | **Superato** — Appendice Q.1 |
+| D-CONS-32 | **Analisi Regionale AI** — il 2026-09-27 doveva attivare la discovery su ogni nuovo POI. **Non più.** | **Superato** — Appendice Q.1 |
+| D-CONS-33 | **Magic Add** — il 2026-09-27 doveva attivare la discovery su ogni nuovo POI. **Non più.** | **Superato** — Appendice Q.1 |
 | D-CONS-34 | **Ricerca mirata** (`useAiTargetedSearch`) — **DA ELIMINARE** (sostituita da Flash AI Discovery) | ✅ Chiusa (audit) — Appendice O §O.3 |
 | D-CONS-35 | **Rigenerazione massiva POI** (`RegenerateConfirmModal`) — **DA ELIMINARE** (dead UI, non implementata) | ✅ Chiusa (audit) — Appendice O §O.3 |
 | D-CONS-36 | **`public.submit_community_poi`** — **DA RIMUOVERE** (verifica DB remoto 2026-09-28; flusso Community = `suggestions`; incompatibile con `pois_staging` attuale) | ✅ **Chiusa definitivamente** — Appendice O §O.5 + Execution §44 |
+
+> **2026-10-11 — Appendice Q.1.** Nelle righe D-CONS-14, D-CONS-16, D-CONS-18, D-CONS-21, D-CONS-31, D-CONS-32 e D-CONS-33 la parte che fa partire una ricerca Wikimedia da sola è superata. Restano il comando manuale, la pipeline unica, il toggle spento e il divieto di pubblicazione automatica. D-CONS-23, D-CONS-24, D-CONS-28, D-CONS-29 e D-CONS-30 già escludevano l’avvio automatico: restano.
+
+> **2026-10-12.** D-CONS-07 e D-CONS-20 restano: ciò che si conserva tiene `city_id` e si ricollega con lo stesso id. Si aggiungono nove scelte indipendenti, in H.1. §37.4 F non è più la regola per negozi, eventi, servizi, guide e tour operator.
 
 ---
 
@@ -1125,7 +1141,9 @@ L'Admin deve poter:
 
 > **Regola documentale (2026-09-16):** ogni tema con decisione funzionale **chiusa** (§26, D78–D89) **non** compare più come «da decidere». Le scelte puramente tecniche sono in **§42** — già prese e motivate. Le **verifiche post-sviluppo** restano esplicitamente indicate come tali (⚪).
 
-### 27.1 Tabella questioni — stato vigente
+### 27.1 Tabella questioni — stato delle decisioni al 2026-09-16
+
+«Vigente» in questa tabella è lo stato della decisione a quella data, non lo stato del codice e non il registro del delta.
 
 | # | Tema | Stato | Decisione / riferimento vigente |
 |---|------|-------|----------------------------------|
@@ -1224,7 +1242,7 @@ L'Admin deve poter:
 11. **Priorità selezione Admin** (§3.6.A) sempre rispettata nel resolver immagine attiva — **senza** bypassare stati di moderazione (§3.6.B)
 12. **Non modificare prompt AI** senza review esplicita della policy immagine
 13. **Tracciabilità** obbligatoria per ogni immagine attiva
-14. **Separare** stato attuale (Audit) da obiettivi (Master Plan) nei documenti
+14. **Separare** lo stato del codice dagli obiettivi di questo Master Plan. Fino al 2026-10-10 lo stato era indicato nell’Audit. Dal 2026-10-11 lo stato operativo è solo `AI_IMAGE_MANAGEMENT_REQUIREMENTS_RECONCILIATION.md`. Il divieto di mescolare obiettivi e stato non cambia.
 15. **Migration RPC** `upsert_city_person_with_category_links` — non ricreare; già validata
 
 ---
@@ -1604,8 +1622,8 @@ Due concetti distinti:
 ### 32.4 COMMUNITY → Abuso POI
 
 - Utilizza modello centrale **Segnala abuso** (§33).
-- **Vincolo assoluto:** non modificare/rompere flusso **Rivendica** POI → modale sponsor (`PoiClaimModal` tab Gold/Silver/Bottega).
-- Ogni modifica al sistema segnalazioni deve essere verificata per **regressioni** su Rivendica.
+- **Vincolo del 2026-09-15, superato il 2026-10-12 sull’etichetta e sulla finestra:** non spezzare il percorso che dal POI porta alla candidatura Sponsor oppure alla segnalazione di un errore. Il nome «Rivendica» e le schede Gold/Silver/Bottega di `PoiClaimModal` non sono più il requisito. Vale l’Appendice R.
+- Ogni modifica al sistema segnalazioni deve essere verificata per **regressioni** su quel percorso: la segnalazione resta distinta dalla candidatura.
 
 ### 32.5 SANTO PATRONO — micro-tab
 
@@ -2248,6 +2266,8 @@ Enum outcome allineato a D80. UI Admin mostra griglia step (es. §6 esempio conc
 4. **Mai** UPDATE distruttivo massivo in MF1
 
 > **Distinzione obbligatoria (A vs B):** §42.15 governa la **migrazione** dal modello legacy al modello `media_assets` + `entity_image_assignments` (scrittura parallela, backfill, cutover read). **Non** implica né garantisce **atomicità end-to-end** delle singole operazioni applicative che oggi possono aggiornare entità e assignment in boundary separati. Per (B) vedere **§42.16** e **D90**.
+>
+> **2026-10-11 — Appendice Q.3 e Q.4.** Questo backfill non recupera le foto di prova. Quelle si eliminano, dopo un inventario in sola lettura. Non è dimostrato che lo script sia già stato eseguito.
 
 ### 42.16 Atomicità operazioni applicative entità + immagine (D90)
 
@@ -2530,8 +2550,8 @@ Per il report strutturato **A–I** (Libreria Media, Personaggi, Prompt AI, POI,
 ## Appendice G — Consolidamento Image Management (Audit VII–VIII, chiusura 2026-09-27)
 
 > **Scopo:** allineare il Master Plan alle **decisioni definitive** documentate in `AI_IMAGE_MANAGEMENT_CONSOLIDATION_EXECUTION_ANALYSIS_2026-09-27.md` (§32–§35) e deep `_v5`.  
-> **Stato:** **fase decisionale CHIUSA** — pronta per sviluppo INT; **nessuna** voce sotto è «da decidere».  
-> **Implementazione:** **non** ancora eseguita (codice, migration, DB, UI).
+> **Stato al 2026-09-27:** **fase decisionale CHIUSA** — a quella data il testo era pronto per lo sviluppo degli INT; **nessuna** voce sotto è «da decidere».  
+> **Implementazione al 2026-09-27:** **non** ancora eseguita (codice, migration, DB, UI). Questa frase non è lo stato del repository dopo quella data. Lo stato successivo è solo nel registro di riconciliazione. Le tabelle di questa appendice restano decisioni.
 
 ### G.1 Magic Add (Admin — Nuova Città AI)
 
@@ -2540,7 +2560,7 @@ Per il report strutturato **A–I** (Libreria Media, Personaggi, Prompt AI, POI,
 | **Permanenza** | Magic Add **resta** — crea, completa e arricchisce la città (contenuti, POI draft, personaggi, servizi, ecc.) secondo l’architettura attuale. |
 | **Fotografia città** | Magic Add **non** assegna più automaticamente una fotografia. Se non esiste foto valida → città **senza** immagine (nessun placeholder/fallback automatico). |
 | **`global_settings.hero_image`** | Magic Add **non** deve più leggere né usare il hero globale. |
-| **Foto successiva** | Admin o altri flussi dedicati (media città) — **non** Magic Add. |
+| **Foto successiva** | Admin o altri flussi dedicati (media città) — **non** Magic Add. Dal 2026-10-11, Appendice Q.1, Magic Add non avvia nemmeno la ricerca Wikimedia. La ricerca è un comando manuale. |
 | **Sviluppo** | **INT-MAGIC-ADD-DECOUPLE-01** — `useAiMagicCity.ts` (percorso `CitiesManager` → `CityGeneratorModal` → `useCityGenerator`). |
 
 ### G.2 Applica Header e hero piattaforma
@@ -2591,13 +2611,13 @@ Per il report strutturato **A–I** (Libreria Media, Personaggi, Prompt AI, POI,
 
 Merge POI immagini **survivor-only** (**INT-MERGE-IMG-01**); Wikimedia **unica pipeline** `commonsDownloadPipeline` fail-closed CC BY 4.0; Community **invariata**; Patrono **partial save**; segnalazioni **`content_reports`**; coda **verify_ai_image** separata; cancellazione città **solo admin_all**; configurazione AI **per-sezione** (**INT-AI-CONFIG-01**).
 
-### G.8 Riferimento operativo
+### G.8 Riferimento del dettaglio al 2026-09-27
 
-Per ogni INT: **COSA · PERCHÉ · COME · DOVE · DIPENDENZE · RISCHI · TEST · CRITERIO DI CHIUSURA** in Execution §32–§35. Tabella stato finale Execution §35.8.
+Per ogni INT il dettaglio **COSA · PERCHÉ · COME · DOVE · DIPENDENZE · RISCHI · TEST · CRITERIO DI CHIUSURA** è nell’analisi di esecuzione §32–§35. La tabella §35.8 è lo stato di quel giorno. Non è il registro del delta. Il delta è `AI_IMAGE_MANAGEMENT_REQUIREMENTS_RECONCILIATION.md`.
 
 ---
 
-**FASE DECISIONALE CHIUSA — DOCUMENTAZIONE ALLINEATA — PRONTA PER SVILUPPO**
+**FASE DECISIONALE CHIUSA — DOCUMENTAZIONE ALLINEATA — PRONTA PER SVILUPPO** (stato del 2026-09-27: le decisioni di questa appendice erano chiuse. Non significa che l’implementazione sia completa. Non è un registro del delta.)
 
 *Fine Appendice G — 2026-09-27*
 
@@ -2614,10 +2634,12 @@ Per ogni INT: **COSA · PERCHÉ · COME · DOVE · DIPENDENZE · RISCHI · TEST 
 - **Perimetro immagine:** oltre galleria città — Community (`photo_submissions`), assignments POI/Persona/Patrono, `city_patron_gallery`, `media_assets` referenziati, **`content_reports` mai cancellati**.
 - **Gap DB critico:** `entity_image_assignments` e `content_reports` oggi **CASCADE** su delete `cities` — **incompatibile** con CONSERVA (migration + RPC atomica **INT-09**).
 - **Oggi:** `deleteCity` client non atomico; modale non collegata; `photo_submissions` azzera `city_id` (da correggere).
+- **2026-10-11 — Appendice Q.2.** Conservare le immagini non le rende pubbliche. I diari, gli itinerari, MySpace, Workspace, i preferiti e le città visitate non si cancellano. Il click su un contenuto non disponibile mostra il messaggio di Q.2. Il ramo hard della RPC cancella `user_visited_cities`, e la chiave di quella tabella è `ON DELETE CASCADE`: vanno cambiati entrambi.
+- **2026-10-12 — nove scelte indipendenti.** Admin All sceglie, una per una, se conservare o cancellare: foto della community, foto del patrono, personaggi, POI, negozi, eventi, servizi, guide turistiche, tour operator. Non si accorpano community e patrono. Non si cancellano da sole le cinque categorie che §37.4 F segnava «sempre DELETE»: quella frase è superata. Il flag ONLINE per categoria non è approvato. Le segnalazioni nuove non si cancellano. I salvataggi di Q.2 restano.
 
 ### H.2 Legacy segnalazioni foto (test)
 
-- **Eliminare:** `famous_person_photo_reports`, `patron_photo_reports`, servizi e badge associati, RPC legacy, dati test.
+- **Eliminare, dopo un conteggio delle righe:** `famous_person_photo_reports`, `patron_photo_reports`, servizi e badge associati, RPC legacy. «Dati test» qui sono le vecchie segnalazioni, non le foto di prova di Q.3. Non si cancellano le tabelle senza aver visto se contengono segnalazioni da spostare in `content_reports`.
 - **Mantenere:** `content_reports` e hub MF2.
 - **INT:** INT-REP-DECOM-01 (ordine in Execution §36.2).
 
@@ -2631,7 +2653,9 @@ Per ogni INT: **COSA · PERCHÉ · COME · DOVE · DIPENDENZE · RISCHI · TEST 
 - **Stesso** stack Personaggi: `lookupWikidataP18Proposal` → `WikidataConfirmModal` → `runCommonsDownloadPipeline` → D90 assignment.
 - **Supera** vecchia nota «Patrono Wikimedia non richiesto» (Execution §24.2 storico).
 
-### H.5 POI — ricerca automatica foto reale
+### H.5 POI — ricerca foto reale
+
+> **2026-10-11 — Appendice Q.1.** L’avvio automatico e il batch dell’Osservatorio descritti sotto non sono più il comportamento voluto. Resta la ricerca manuale, distinta dalla generazione AI.
 
 - **Non-AI:** Wikidata P18 + pipeline Commons; **AI solo** per generazione esplicita.
 - **Spec:** orchestratore `poiRealImageDiscoveryService` (proposto), trigger Admin minimo + batch osservatorio opzionale; guard D-22 (**INT-01**).
@@ -2714,6 +2738,8 @@ Le voci I.1–I.4 hanno **specifica tecnica definitiva** in Execution §37 — n
 
 ### J.3 Trigger (D-CONS-18)
 
+> **2026-10-11 — Appendice Q.1.** I trigger A, B e C non avviano più la ricerca. Resta il trigger D, manuale. La tabella sotto è la decisione del 2026-09-27, non l’istruzione attuale.
+
 | Id | Evento audit repo |
 |----|-------------------|
 | A | `saveSinglePoi`, promote, Flash AI, Nuovo POI |
@@ -2753,6 +2779,8 @@ CONSERVA/CANCELLA in modale; RPC bulk delete people solo se CANCELLA; soft-delet
 - Manuale: pulsante **`API WIKIMEDIA`** (label SoT §37.1, non alternativa).
 - Auto: hook su Magic Add (post `saveCityDetails`), Complete City (hero assente), con **skip** hero Admin e idempotenza.
 - **Non** sostituire decisioni §35 (Magic Add no auto-foto) — discovery ≠ assegnazione hero pubblica.
+
+> **SUPERATA il 2026-10-11 — Appendice Q.** Il proprietario ha deciso che nessuna ricerca Wikimedia parte da sola. Restano il motore unico, il pulsante manuale `API WIKIMEDIA` e il toggle spento di default. Non restano l’hook su Magic Add né quello su Complete City.
 
 ### K.2 Toggle Hero città (D-CONS-22)
 
@@ -2873,6 +2901,8 @@ DB toggle + FK → RPC delete (wave 2 ok) → pipeline policy → orchestrators 
 
 ### N.2 Flussi POI — copertura trigger (D-CONS-18)
 
+> **2026-10-11 — Appendice Q.1.** Nascita, import bozze e bonifica non avviano la ricerca. Resta il comando manuale. La tabella è storia del 2026-09-27.
+
 | Trigger | Esempi repo |
 |---------|-------------|
 | **A Nascita** | Nuovo POI Admin, Flash Discovery, Magic Add POI, City Audit (`CERCA POI`), Regional import POI |
@@ -2914,7 +2944,9 @@ Le voci §N.3 (2026-09-27 mattina) sono **chiuse** in **Appendice O** (trigger W
 | **Auto-Fix Tax** | Corregge solo **categoria**; non cambia identità del luogo né richiede nuova immagine automatica. |
 | **Pubblica / Bozza** | Cambia **visibilità**, non crea POI né bonifica contenuti; WM resta su asset già in sistema. |
 
-### O.2 Flussi che **DEVONO** attivare Wikimedia (su nuovi POI creati)
+### O.2 Flussi che il 2026-09-27 dovevano attivare Wikimedia (su nuovi POI creati)
+
+> **SUPERATA il 2026-10-11 — Appendice Q.1.** Flash, Analisi regionale e Magic Add non avviano la ricerca. Il comando manuale resta. Non usare questa tabella come istruzione di sviluppo.
 
 | Flusso | Motivo (PO) |
 |--------|-------------|
@@ -2996,3 +3028,95 @@ Drop RPC **`submit_community_poi`:** Execution **§44.3** (D-CONS-36).
 ---
 
 *Fine Appendice P — 2026-09-30*
+
+---
+
+## Appendice Q — Decisioni del proprietario, 2026-10-11
+
+Queste decisioni sono definitive. Non si riaprono. Dove un testo precedente di questo file dice il contrario, vale questa appendice. Il testo vecchio resta come storia.
+
+### Q.1 Nessuna ricerca Wikimedia automatica
+
+Magic Add, Complete City, creazione manuale di una città, Reset Img, Osservatorio, nascita POI, import bozze, bonifica, Flash, analisi regionale: nessuno di questi avvia una ricerca Wikimedia.
+
+La ricerca esiste solo se l’amministratore la avvia, con il comando manuale già previsto (`API WIKIMEDIA` sulla città, e l’equivalente sul POI, sul patrono e sui personaggi).
+
+Una ricerca manuale non pubblica l’immagine. Restano il toggle spento di default, la licenza, la validazione e la gerarchia D-22 o City Hero.
+
+La generazione di un’immagine con l’AI non è una ricerca Wikimedia.
+
+Restano chiusi, e non sono toccati da Q.1: ordine D-22, ordine City Hero, toggle, pipeline unica Commons, fail-closed CC BY 4.0.
+
+Superate, solo sulla parte automatica: K.1 (hook Magic Add e Complete City), D-CONS-18 per i trigger A, B e C, D-CONS-21 nella parte «auto», D-CONS-31, D-CONS-32, D-CONS-33. Il trigger D, manuale, resta.
+
+### Q.2 Città eliminata: il catalogo non è pubblico, i salvataggi degli utenti restano
+
+Una città tolta dal catalogo, anche se le righe sono conservate, non è raggiungibile dal pubblico. Vale per la pagina, il link diretto, le API pubbliche e i contenuti collegati: POI, negozi, eventi, servizi, guide, operatori e personaggi. L’amministratore può ancora vederla. Lo stesso vale per una città in bozza.
+
+Non si cancellano i salvataggi delle persone. Vale per il diario, le tappe, gli itinerari, i preferiti, l’elenco delle città visitate, MySpace e Workspace. MySpace tiene gli originali e Workspace le copie, come già deciso per il dominio Viaggio. Questa appendice non cambia quel modello.
+
+Il diario e gli altri salvataggi conservano i riferimenti. Non si svuotano e non si sostituiscono in silenzio. Se la persona apre un contenuto di quella città, non vede il catalogo come se fosse ancora pubblico. Vede un modale. La frase approvata, unica, dal 2026-10-11 sera, è:
+
+«Questo contenuto non è attualmente disponibile perché la città è in manutenzione o non è più presente nel catalogo. I tuoi salvataggi e la cronologia delle visite sono conservati. Se la città verrà ripristinata, i contenuti torneranno disponibili automaticamente. Non è necessario ricreare i tuoi salvataggi.»
+
+La frase precedente, che diceva «non è più disponibile» e «non cancellare i tuoi salvataggi», è sostituita da questa. Non si usano più due testi.
+
+Il messaggio vale in ogni punto di MyWorld e Workspace in cui si incontra quel contenuto. Il resto del salvataggio resta consultabile. Non si mostra una pagina vuota e non si pubblica il catalogo solo per far funzionare il click.
+
+Se la città torna con lo stesso identificativo e i contenuti conservati vengono ricollegati, i salvataggi tornano a puntare a quei contenuti senza essere riscritti.
+
+Il flag ONLINE per categoria, proposto nel piano del 2026-09-30, non è stato deciso. Non fa parte di Q.2.
+
+### Q.3 Foto di prova: si eliminano, non si migrano
+
+Le foto caricate durante le prove dell’utente sono materiale di test. Si eliminano, insieme ai riferimenti che le tengono nel catalogo, negli assignment, nello storico che le tratta come contenuto valido e nello storage.
+
+Non entrano in un backfill. Non si tengono per compatibilità. Non sono contenuto del catalogo.
+
+Non sono foto di prova, e non si cancellano con questo intervento: foto di utenti reali, sponsor, e immagini di catalogo volute. L’inventario è stato riletto la sera del 2026-10-11, dopo le cancellazioni del proprietario. Lo stato è nel registro, REQ-TEST-IMAGES. I sette file individuati sono ancora nel catalogo e nello storage. La copertina Unsplash di Castellammare non è più nella colonna hero. Nessuna cancellazione è stata eseguita da questa audit.
+
+Perché i campi Media non li hanno tolti: Copertina Hero, Card Anteprima e Link URL scrivono `cities.hero_image` e `cities.image_url`. Quelle due colonne, sulle città controllate, sono vuote. I sette file sono foto del patrono (`entity_type` patron), non quelle colonne. Svuotare Hero e Card non cancella il catalogo, lo storico né lo Storage. La cancellazione della galleria patrono, se usata, revoca l’assignment, toglie la riga `city_patron_gallery` e segna `archived_at` senza cambiare `asset_status` e senza cancellare il file. La foto principale del patrono, se il salvataggio città trova l’URL vuoto, viene solo scollegata.
+
+### Q.4 Backfill dei contenuti validi
+
+Il backfill, se servirà, riguarda solo informazioni ancora necessarie al sistema nuovo per immagini che non sono di prova. Non è un motivo per tenere le foto di Q.3. Non è stato eseguito in questa audit. Non è dimostrato che un execute sia già avvenuto.
+
+---
+
+*Fine Appendice Q — 2026-10-11*
+
+---
+
+## Appendice R — Pulsanti Sponsor e modale Partner, 2026-10-12
+
+Decisioni del proprietario. Non introducono una funzione di rivendicazione. «Sponsor/Segnala» è solo il nome del pulsante che apre la candidatura oppure la segnalazione.
+
+### R.1 Nomi
+
+- Il pulsante del POI che oggi dice «Segnala / Rivendica» diventa «Sponsor/Segnala».
+- Il pulsante che oggi dice «SEI IL PROPRIETARIO? RIVENDICA» diventa «SEI IL PROPRIETARIO? DIVENTA SPONSOR».
+- Il pulsante della guida, «Sei tu? Rivendica Profilo», segue la stessa regola: descrive l’ingresso alla candidatura, non una rivendicazione.
+
+### R.2 Dove si apre
+
+La finestra di riferimento è quella già intitolata «Diventa Partner» (`SponsorModal`). Ha quattro categorie: Attività commerciale, Bottega & Shop, Tour Operator, Guida Turistica. Gold e Silver sono due piani dentro Attività commerciale, non due categorie.
+
+- «SEI IL PROPRIETARIO? DIVENTA SPONSOR» apre questa finestra.
+- Sulla pagina città, guida e tour operator aprono la stessa finestra con la categoria già selezionata: Guida Turistica oppure Tour Operator.
+- Dal POI, «Sponsor/Segnala» porta alla candidatura in Attività commerciale, oppure alla segnalazione. La segnalazione non crea una richiesta Sponsor.
+- Un pulsante Partner Gold o Silver deve arrivare con quel piano già selezionato. Un pulsante Bottega deve arrivare su Bottega & Shop. Oggi questi contesti non arrivano: il difetto è confermato nel registro e va corretto.
+- Non si cancella un campo del modulo finché non si è verificato chi lo usa.
+
+### R.3 Cosa deve restare sulla richiesta
+
+Quando la candidatura parte da un POI, la richiesta conserva l’identificativo di quel POI. La foto di copertina scelta nel modulo viene trasferita e salvata. Piano, durata e prezzo salvati sono quelli selezionati. I dati fiscali compilati arrivano insieme alla richiesta. La tabella attuale non ha una colonna per il POI: va aggiunto il posto dove conservarlo, senza inventare un altro flusso.
+
+Gli orari di apertura raccolti nel modulo non fanno parte di questa decisione. Restano fuori scope.
+
+### R.4 Cosa non si fa
+
+Non si aggiunge una funzione che assegni l’attività a chi compila il modulo. Non si unisce la segnalazione di un errore alla candidatura.
+
+---
+
+*Fine Appendice R — 2026-10-12*

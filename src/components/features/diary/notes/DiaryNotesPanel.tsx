@@ -1,5 +1,5 @@
 import { StickyNote, Trash2 } from 'lucide-react';
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useId, useMemo, useState } from 'react';
 import { DeleteConfirmationModal } from '@/components/common/DeleteConfirmationModal';
 import { useCollaborationReadOnly } from '@/context/CollaborationLiveContext';
 import { useUser } from '@/context/UserContext';
@@ -24,24 +24,26 @@ export interface DiaryNotesPanelProps {
   notesState: DiaryNotesState | null | undefined;
   onNotesStateChange: (state: DiaryNotesState) => void;
   isActive?: boolean;
+  /** True mentre il permesso della risorsa non è ancora concesso. */
+  permissionReadOnly?: boolean;
 }
 
 /**
  * Shell dell'area NOTE del Diario — header, tab, editor Rich Text.
  */
 export const DiaryNotesPanel: React.FC<DiaryNotesPanelProps> = React.memo(
-  ({ notesState, onNotesStateChange, isActive = true }) => {
+  ({ notesState, onNotesStateChange, isActive = true, permissionReadOnly = false }) => {
     const { user } = useUser();
     const authorId = user?.role !== 'guest' ? user?.id : undefined;
-    const collaborationReadOnly = useCollaborationReadOnly();
+    const collaborationReadOnly = useCollaborationReadOnly() || permissionReadOnly;
 
     const [deleteTabId, setDeleteTabId] = useState<string | null>(null);
 
     const state = useMemo(() => normalizeDiaryNotesState(notesState), [notesState]);
+    const notesPanelId = useId();
+    const activeTabDomId = `${notesPanelId}-tab-${state.activeTabId}`;
 
     const activeDocument = useMemo(() => getActiveTabDocument(state), [state]);
-
-    const deleteTargetTitle = state.tabs.find((t) => t.id === deleteTabId)?.title ?? 'questa nota';
 
     const handleDocumentChange = useCallback(
       (document: DiaryNotesDocument) => {
@@ -124,6 +126,7 @@ export const DiaryNotesPanel: React.FC<DiaryNotesPanelProps> = React.memo(
         <DiaryNotesTabs
           tabs={state.tabs}
           activeTabId={state.activeTabId}
+          panelId={notesPanelId}
           onSelectTab={handleSelectTab}
           onAddTab={handleAddTab}
           onRenameTab={handleRenameTab}
@@ -135,8 +138,10 @@ export const DiaryNotesPanel: React.FC<DiaryNotesPanelProps> = React.memo(
         />
 
         <section
+          id={notesPanelId}
+          role="tabpanel"
+          aria-labelledby={activeTabDomId}
           className="flex-1 min-h-0 flex flex-col overflow-hidden mt-1 rounded-sm border border-stone-300/70 bg-white/95 shadow-inner"
-          aria-label="Area note del diario"
         >
           <DiaryNotesChecklistStatsBar document={activeDocument} />
           <DiaryNotesEditor

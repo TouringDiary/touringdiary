@@ -22,11 +22,13 @@
   border-width: 1px;
   border-style: solid;
   border-radius: 0.25rem;
-  overflow: hidden;
+  position: relative;
+  overflow: visible;
   transition:
     color 150ms,
     background-color 150ms,
-    border-color 150ms;
+    border-color 150ms,
+    box-shadow 150ms;
 }
 
 .diary-header-tab--all {
@@ -55,6 +57,10 @@
   height: 1rem;
 }
 
+.diary-header-tab--day .diary-header-tab__icon {
+  color: #fff;
+}
+
 .diary-header-tab__label {
   display: flex;
   flex: 0 0 auto;
@@ -69,14 +75,41 @@
 }
 
 .diary-header-tab--active {
-  background-color: rgb(217 119 6); /* amber-600 */
-  border-color: rgb(217 119 6);
+  z-index: 1;
+  background-color: rgb(180 83 9); /* amber-700 — testo bianco almeno 4.5:1 */
+  border-color: rgb(180 83 9);
   color: white;
+  /* Il velo più chiaro resta al 6%: sopra, il bianco non tiene più 4,5:1 sull’ambra. */
+  background-image: linear-gradient(
+    180deg,
+    rgb(255 255 255 / 0.06) 0%,
+    rgb(255 255 255 / 0.02) 42%,
+    transparent 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.7),
+    inset 0 -3px 6px rgb(0 0 0 / 0.16),
+    0 2px 5px rgb(0 0 0 / 0.38);
 }
 
+/* Il riquadro icona non deve coprire il vetro del pulsante selezionato. */
 .diary-header-tab--active .diary-header-tab__icon-well {
-  background-color: rgb(180 83 9); /* amber-700 */
-  border-right-color: rgb(217 119 6 / 0.55);
+  background-color: transparent;
+  border-right-color: transparent;
+}
+
+.diary-header-tab--active .diary-header-tab__icon {
+  color: inherit;
+}
+
+.diary-header-tab:focus-visible {
+  z-index: 1;
+  outline: 2px solid rgb(253 230 138);
+  outline-offset: -2px;
+}
+
+.diary-header-tab--active:focus-visible {
+  outline-color: white;
 }
 
 .diary-header-tab--inactive {
@@ -111,6 +144,35 @@
   color: rgb(148 163 184); /* slate-400 */
 }
 
+/* I colori del giorno arrivano dal componente come variabili: l’hover può sostituirli. */
+.diary-header-tab--day {
+  background-color: var(--diary-day-bg);
+  border-color: var(--diary-day-bg);
+  color: var(--diary-day-fg);
+}
+
+.diary-header-tab--day.diary-header-tab--inactive .diary-header-tab__icon-well {
+  background-color: var(--diary-day-deep);
+  border-right-color: rgb(255 255 255 / 0.28);
+}
+
+.diary-header-tab--day.diary-header-tab--inactive:hover {
+  background-color: var(--diary-day-deep);
+  border-color: var(--diary-day-deep);
+  color: #fff;
+}
+
+.diary-header-tab--day.diary-header-tab--inactive:hover .diary-header-tab__icon-well {
+  background-color: transparent;
+  border-right-color: rgb(255 255 255 / 0.28);
+}
+
+.diary-header-tab--day.diary-header-tab--active {
+  background-color: var(--diary-day-bg);
+  border-color: var(--diary-day-bg);
+  color: var(--diary-day-fg);
+}
+
 /* Pulsanti icona (Undo / Redo) — stessa famiglia grafica dei tab, senza label */
 .diary-header-tab--icon-only {
   width: 1.75rem;
@@ -136,18 +198,33 @@
 /* Frecce scroll DAY: visibili su mobile e desktop (≥1024px), nascoste su tablet (640–1023px) */
 .diary-header-tab-scroll-arrow {
   box-sizing: border-box;
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   align-self: center;
   flex-shrink: 0;
-  padding: 0.125rem;
+  width: 1.75rem;
+  height: 1.75rem;
+  padding: 0;
   margin: 0;
-  color: rgb(100 116 139); /* slate-500 */
+  color: white;
+  transition: color 150ms;
 }
 
 .diary-header-tab-scroll-arrow:hover {
-  color: white;
+  color: rgb(245 158 11); /* amber-500 */
+}
+
+.diary-header-tab-scroll-arrow:disabled,
+.diary-header-tab-scroll-arrow:disabled:hover {
+  color: rgb(100 116 139); /* slate-500 */
+  cursor: not-allowed;
+}
+
+.diary-header-tab-scroll-arrow:focus-visible {
+  outline: 2px solid rgb(253 230 138);
+  outline-offset: -2px;
 }
 
 .diary-header-tab-scroll-arrow svg {

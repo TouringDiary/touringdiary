@@ -26,7 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import type React from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { AnchoredPopover } from '@/components/common/AnchoredPopover';
 import { DeleteConfirmationModal } from '@/components/common/DeleteConfirmationModal';
 import { SwipeToDelete } from '@/components/common/SwipeToDelete';
@@ -38,8 +38,38 @@ import type { ItineraryItem, PoiCategory, PointOfInterest } from '@/types';
 import { openMap } from '@/utils/common';
 import { TL_ARC_REACH, TL_LINE_X, TL_RAIL_W } from './timelineLayout';
 
-// COSTANTE ALTEZZA RIGA (h-7 di Tailwind = 1.75rem)
+// COSTANTE ALTEZZA RIGA (1.75rem, la riga del diario)
 const ROW_HEIGHT_REM = 1.75;
+
+function readRootFontPx(): number {
+  if (typeof document === 'undefined') return 12;
+  const size = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+  return Number.isFinite(size) && size > 0 ? size : 12;
+}
+
+function subscribeRootFont(onChange: () => void): () => void {
+  const query = window.matchMedia('(max-width: 768px)');
+  const stops: Array<() => void> = [];
+  if (typeof query.addEventListener === 'function') {
+    query.addEventListener('change', onChange);
+    stops.push(() => query.removeEventListener('change', onChange));
+  } else {
+    const legacy = query as MediaQueryList & {
+      addListener?: (listener: () => void) => void;
+      removeListener?: (listener: () => void) => void;
+    };
+    legacy.addListener?.(onChange);
+    stops.push(() => legacy.removeListener?.(onChange));
+  }
+  window.addEventListener('resize', onChange);
+  stops.push(() => window.removeEventListener('resize', onChange));
+  const observer = new ResizeObserver(onChange);
+  observer.observe(document.documentElement);
+  stops.push(() => observer.disconnect());
+  return () => {
+    for (const stop of stops) stop();
+  };
+}
 
 // MAPPING ICONE DIVERSIFICATE E PULITE
 const CUSTOM_ICONS: Record<string, React.ElementType> = {
@@ -112,9 +142,41 @@ const TRANSPORT_MODES: TransportMode[] = [
 const getTransportMode = (key?: string): TransportMode | undefined =>
   key ? TRANSPORT_MODES.find((m) => m.key === key) : undefined;
 
+const CUSTOM_ICON_LABELS: Record<string, string> = {
+  note: 'Nota',
+  plane: 'Aereo',
+  train: 'Treno',
+  car: 'Auto',
+  bus: 'Autobus',
+  ship: 'Nave',
+  walk: 'A piedi',
+  bed: 'Alloggio',
+  food: 'Cibo',
+  coffee: 'Caffè',
+  monument: 'Monumento',
+  camera: 'Foto',
+  nature: 'Natura',
+  shop: 'Negozio',
+  music: 'Musica',
+};
+
+function hasGeographicCoords(
+  coords: { lat: number; lng: number } | null | undefined,
+): coords is { lat: number; lng: number } {
+  if (!coords) return false;
+  return (
+    Number.isFinite(coords.lat) &&
+    Number.isFinite(coords.lng) &&
+    coords.lat >= -90 &&
+    coords.lat <= 90 &&
+    coords.lng >= -180 &&
+    coords.lng <= 180
+  );
+}
+
 // Distanza in stile diario: "850 m", "3,1 km", "25 km", "740 km"
 const formatTimelineDistance = (km: number | null): string => {
-  if (km === null || km <= 0) return '';
+  if (km === null || !Number.isFinite(km) || km <= 0) return '';
   if (km < 1) {
     const meters = Math.max(10, Math.round((km * 1000) / 10) * 10);
     return `${meters} m`;
@@ -160,9 +222,8 @@ interface ItineraryItemCardProps {
   onNoteChange: (id: string, text: string) => void;
   onItemDrop: (e: React.DragEvent, dayIdx: number, time: string) => void;
   onMobileMoveClick: (item: ItineraryItem) => void;
-  innerRef: React.Ref<HTMLDivElement>;
+  innerRef: React.Ref<HTMLElement>;
   itemIndex: number;
-  alignSide: 'left' | 'right';
   isFirstNode?: boolean;
   isLastNode?: boolean;
 }
@@ -204,25 +265,81 @@ export const ItineraryItemCard: React.FC<ItineraryItemCardProps> = ({
   const timeSlotStyle = useDynamicStyles('diary_time_slot', isMobile);
   const poiNameStyle = useDynamicStyles('diary_poi_name', isMobile);
   const durationStyle = useDynamicStyles('diary_duration', isMobile);
+  const iconAnchorRef = useRef<HTMLDivElement>(null);
+  const transportAnchorRef = useRef<HTMLButtonElement>(null);
+  const timeSelectRef = useRef<HTMLSelectElement>(null);
+  const timeButtonRef = useRef<HTMLButtonElement>(null);
+  const noteInputRef = useRef<HTMLInputElement>(null);
+  const noteButtonRef = useRef<HTMLButtonElement>(null);
+  const dismissedBlankNoteRef = useRef(false);
+  const seenNoteItemIdRef = useRef(item.id);
+  const timeEditorWasOpenRef = useRef(false);
+  const rootFontPx = useSyncExternalStore(subscribeRootFont, readRootFontPx, () => 12);
+
+  const noteText = typeof item.poi.description === 'string' ? item.poi.description : '';
+  const customNoteIsBlank = item.isCustom === true && noteText.trim() === '';
+  useLayoutEffect(() => {
+    const itemChanged = seenNoteItemIdRef.current !== item.id;
+    if (!itemChanged) return;
+    const active = document.activeElement;
+    const focusWasInNote =
+      active instanceof HTMLElement &&
+      (active === noteInputRef.current || active === noteButtonRef.current);
+    seenNoteItemIdRef.current = item.id;
+    dismissedBlankNoteRef.current = false;
+    setShowDeleteConfirm(false);
+    setTransportOpen(false);
+    setIsEditingNote(customNoteIsBlank);
+    if (!focusWasInNote) return;
+    const frame = requestAnimationFrame(() => {
+      if (customNoteIsBlank) noteInputRef.current?.focus();
+      else noteButtonRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [customNoteIsBlank, item.id]);
 
   useEffect(() => {
-    if (item.isCustom && (!item.poi.description || item.poi.description.trim() === '')) {
-      setIsEditingNote(true);
+    if (seenNoteItemIdRef.current !== item.id) return;
+    if (!customNoteIsBlank) {
+      dismissedBlankNoteRef.current = false;
+      return;
     }
-  }, [item.isCustom]);
+    if (!dismissedBlankNoteRef.current) setIsEditingNote(true);
+  }, [customNoteIsBlank, item.id]);
 
-  const hasValidCoords =
-    item.poi.coords && (item.poi.coords.lat !== 0 || item.poi.coords.lng !== 0);
+  useLayoutEffect(() => {
+    const editingThisTime = editingTimeId === item.id;
+    if (editingThisTime) {
+      timeEditorWasOpenRef.current = true;
+      timeSelectRef.current?.focus();
+      return;
+    }
+    if (!timeEditorWasOpenRef.current) return;
+    timeEditorWasOpenRef.current = false;
+    if (
+      document.activeElement === timeSelectRef.current ||
+      document.activeElement === document.body
+    ) {
+      timeButtonRef.current?.focus();
+    }
+  }, [editingTimeId, item.id]);
 
-  let userDist = null;
-  if (userLocation && hasValidCoords && item.poi.coords) {
-    userDist = calculateDistance(
+  useLayoutEffect(() => {
+    if (!isEditingNote || seenNoteItemIdRef.current !== item.id) return;
+    noteInputRef.current?.focus();
+  }, [isEditingNote, item.id]);
+
+  let userDist: number | null = null;
+  if (hasGeographicCoords(userLocation) && hasGeographicCoords(item.poi.coords)) {
+    const distance = calculateDistance(
       userLocation.lat,
       userLocation.lng,
       item.poi.coords.lat,
       item.poi.coords.lng,
     );
+    userDist = Number.isFinite(distance) ? distance : null;
   }
+  const userDistLabel = formatTimelineDistance(userDist);
 
   const handleDragStart = (e: React.DragEvent) => {
     if (isMobile) {
@@ -237,9 +354,9 @@ export const ItineraryItemCard: React.FC<ItineraryItemCardProps> = ({
     e.stopPropagation();
     if (!isDragOver) setIsDragOver(true);
   };
-  const handleDragLeave = (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
+  const handleDragLeave = (e: React.DragEvent<HTMLElement>) => {
+    const next = e.relatedTarget;
+    if (next instanceof Node && e.currentTarget.contains(next)) return;
     setIsDragOver(false);
   };
   const handleDrop = (e: React.DragEvent) => {
@@ -248,15 +365,17 @@ export const ItineraryItemCard: React.FC<ItineraryItemCardProps> = ({
     setIsDragOver(false);
     onItemDrop(e, dayIndex, item.timeSlotStr || '09:00');
   };
-  const handleNoteKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' || e.key === 'Escape') {
-      e.preventDefault();
-      setIsEditingNote(false);
-    }
+  const handleNoteKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter' && e.key !== 'Escape') return;
+    e.preventDefault();
+    if (noteText.trim() === '') dismissedBlankNoteRef.current = true;
+    setIsEditingNote(false);
+    requestAnimationFrame(() => noteButtonRef.current?.focus());
   };
-
-  const iconAnchorRef = useRef<HTMLDivElement>(null);
-  const transportAnchorRef = useRef<HTMLButtonElement>(null);
+  const closeNoteEditor = () => {
+    if (noteText.trim() === '') dismissedBlankNoteRef.current = true;
+    setIsEditingNote(false);
+  };
 
   const rowHeightClass = 'h-[1.75rem]';
   const showSecondRow = !!(item.poi.address || !item.isCustom || item.poi.visitDuration);
@@ -273,11 +392,15 @@ export const ItineraryItemCard: React.FC<ItineraryItemCardProps> = ({
 
   const nodeCenterRem = (myRows * ROW_HEIGHT_REM) / 2; // centro verticale della tappa
   const prevCenterRem = -(safePrevRows * ROW_HEIGHT_REM) / 2; // centro tappa precedente (sopra)
-  const connectorPx = (nodeCenterRem - prevCenterRem) * 16; // altezza dell'arco (px)
+  const connectorPx = (nodeCenterRem - prevCenterRem) * rootFontPx;
   const movementMidRem = (prevCenterRem + nodeCenterRem) / 2; // punto medio fra le due tappe
 
   // Lo "spostamento" esiste solo se c'è un tragitto reale verso questa tappa.
-  const hasMovement = distanceFromPrev !== null && distanceFromPrev > 0 && !item.isCustom;
+  const hasMovement =
+    typeof distanceFromPrev === 'number' &&
+    Number.isFinite(distanceFromPrev) &&
+    distanceFromPrev > 0 &&
+    !item.isCustom;
 
   const transport = getTransportMode(item.transportMode);
   const distanceLabel = formatTimelineDistance(distanceFromPrev);
@@ -306,18 +429,18 @@ export const ItineraryItemCard: React.FC<ItineraryItemCardProps> = ({
   return (
     <SwipeToDelete
       onDelete={() => setShowDeleteConfirm(true)}
-      label={item.isCustom ? 'Elimina' : 'Elimina tappa'}
+      label="Elimina"
       inlineLabel={item.isCustom}
       revealClassName="inset-y-[10%] rounded-xl"
     >
-      <div
+      <article
         ref={innerRef}
         draggable={!isMobile}
         onDragStart={handleDragStart}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
-        className={`group group/item relative transition-all flex 
+        className={`group group/item relative m-0 min-w-0 w-full [min-inline-size:0] border-0 bg-transparent p-0 transition-all flex 
                 ${!isMobile ? 'cursor-grab active:cursor-grabbing hover:bg-black/5' : ''} 
                 ${isDragOver ? 'bg-indigo-100 ring-2 ring-indigo-500 scale-[1.02] z-floating-panel shadow-lg' : ''}
             `}
@@ -329,8 +452,9 @@ export const ItineraryItemCard: React.FC<ItineraryItemCardProps> = ({
             {/* Background Layer */}
             <div className="absolute -left-2 -right-2 top-0 bottom-0 bg-amber-100/60 pointer-events-none z-0"></div>
 
-            {/* Border Layer (Solo Top e Bottom, niente verticali) */}
-            <div className="absolute -left-2 -right-2 top-0 bottom-0 border-y-[1px] border-amber-500/80 pointer-events-none z-dropdown shadow-[inset_0_0_6px_rgba(245,158,11,0.1)]"></div>
+            {/* Bordo sopra il fondo della card, sotto il contenuto della timeline.
+                z-dropdown lo portava sopra orari e testi durante lo scroll. */}
+            <div className="absolute -left-2 -right-2 top-0 bottom-0 border-y-[1px] border-amber-500/80 pointer-events-none z-local-raised shadow-[inset_0_0_6px_rgba(245,158,11,0.1)]"></div>
           </>
         )}
 
@@ -393,12 +517,16 @@ export const ItineraryItemCard: React.FC<ItineraryItemCardProps> = ({
                   e.stopPropagation();
                   setTransportOpen((o) => !o);
                 }}
-                className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 z-20 w-[27px] h-[27px] lg:w-[23px] lg:h-[23px] rounded-full bg-[#f5f5f4] border border-stone-300 shadow-sm flex items-center justify-center transition-colors hover:border-amber-500 hover:bg-amber-50"
+                className={`pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 z-20 flex h-[27px] w-[27px] items-center justify-center rounded-full border border-stone-300 bg-[#f5f5f4] shadow-sm transition-colors hover:border-amber-500 hover:bg-amber-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-amber-600 lg:h-[23px] lg:w-[23px]`}
                 style={{
                   left: `${LINE_X - TL_ARC_REACH}px`,
                   top: `calc(${movementMidRem}rem - 12px)`,
                 }}
-                title={transport ? `Mezzo: ${transport.label}` : 'Scegli il mezzo di trasporto'}
+                aria-label={
+                  transport ? `Mezzo: ${transport.label}` : 'Scegli il mezzo di trasporto'
+                }
+                aria-expanded={transportOpen}
+                aria-haspopup="dialog"
               >
                 {transport ? (
                   <span className="text-[12px] lg:text-[11px] leading-none">{transport.emoji}</span>
@@ -430,8 +558,10 @@ export const ItineraryItemCard: React.FC<ItineraryItemCardProps> = ({
                     e.stopPropagation();
                     onIconClick(iconPickerOpen === item.id ? null : item.id);
                   }}
-                  className="pointer-events-auto w-[27px] h-[27px] lg:w-[23px] lg:h-[23px] rounded-full bg-[#e7e5e4] border border-stone-300 shadow-sm flex items-center justify-center text-stone-700 transition-colors hover:text-amber-700 hover:border-amber-500"
-                  title="Cambia icona"
+                  className="pointer-events-auto flex h-[27px] w-[27px] items-center justify-center rounded-full border border-stone-300 bg-[#e7e5e4] text-stone-700 shadow-sm transition-colors hover:border-amber-500 hover:text-amber-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-amber-600 lg:h-[23px] lg:w-[23px]"
+                  aria-label="Cambia icona della nota"
+                  aria-expanded={iconPickerOpen === item.id}
+                  aria-haspopup="dialog"
                 >
                   {renderCustomIcon('w-3 h-3 text-stone-600')}
                 </button>
@@ -440,7 +570,7 @@ export const ItineraryItemCard: React.FC<ItineraryItemCardProps> = ({
                   onClose={() => onIconClick(null)}
                   anchorRef={iconAnchorRef}
                   align="left"
-                  className="bg-[#f5f5f4] border border-stone-300 shadow-xl rounded-lg p-2 w-56"
+                  className="w-56 max-w-[calc(100vw-2rem)] rounded-lg border border-stone-300 bg-[#f5f5f4] p-2 shadow-xl"
                 >
                   <div className="flex justify-between items-center mb-2 px-1 border-b border-stone-200 pb-1">
                     <span className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">
@@ -452,8 +582,8 @@ export const ItineraryItemCard: React.FC<ItineraryItemCardProps> = ({
                         e.stopPropagation();
                         onIconClick(null);
                       }}
-                      className="p-1 text-stone-400 hover:text-stone-700 transition-colors rounded-full hover:bg-stone-200"
-                      title="Chiudi"
+                      className="p-1 text-stone-400 hover:text-stone-700 transition-colors rounded-full hover:bg-stone-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-stone-700"
+                      aria-label="Chiudi"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -464,8 +594,9 @@ export const ItineraryItemCard: React.FC<ItineraryItemCardProps> = ({
                         type="button"
                         key={key}
                         onClick={() => onIconSelect(item.id, key)}
-                        className="p-2 hover:bg-stone-200 rounded text-stone-700 flex justify-center transition-colors items-center"
-                        title={key}
+                        className="flex items-center justify-center rounded p-2 text-stone-700 transition-colors hover:bg-stone-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-stone-700"
+                        aria-label={CUSTOM_ICON_LABELS[key] ?? key}
+                        aria-pressed={(item.customIcon || 'note') === key}
                       >
                         <Icon className="w-5 h-5" />
                       </button>
@@ -480,8 +611,8 @@ export const ItineraryItemCard: React.FC<ItineraryItemCardProps> = ({
                   e.stopPropagation();
                   onViewDetail(item.poi);
                 }}
-                className={`pointer-events-auto w-[27px] h-[27px] lg:w-[23px] lg:h-[23px] rounded-full bg-[#e7e5e4] border shadow-sm flex items-center justify-center transition-colors hover:text-amber-700 hover:border-amber-500 ${item.completed ? 'text-emerald-700 border-emerald-300' : 'text-stone-700 border-stone-300'}`}
-                title={item.poi.name}
+                className={`pointer-events-auto flex h-[27px] w-[27px] items-center justify-center rounded-full border shadow-sm transition-colors hover:border-amber-500 hover:text-amber-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-amber-600 lg:h-[23px] lg:w-[23px] ${item.completed ? 'text-emerald-700 border-emerald-300' : 'text-stone-700 border-stone-300'} bg-[#e7e5e4]`}
+                aria-label={`Apri ${item.poi.name}`}
               >
                 {getCategoryIcon(item.poi.category, 'w-3 h-3')}
               </button>
@@ -495,7 +626,7 @@ export const ItineraryItemCard: React.FC<ItineraryItemCardProps> = ({
               onClose={() => setTransportOpen(false)}
               anchorRef={transportAnchorRef}
               align="left"
-              className="bg-[#f5f5f4] border border-stone-300 shadow-xl rounded-lg p-2 w-56"
+              className="w-56 max-w-[calc(100vw-2rem)] rounded-lg border border-stone-300 bg-[#f5f5f4] p-2 shadow-xl"
             >
               <div className="flex justify-between items-center mb-2 px-1 border-b border-stone-200 pb-1">
                 <span className="text-[10px] font-bold text-stone-500 uppercase tracking-wider">
@@ -507,8 +638,8 @@ export const ItineraryItemCard: React.FC<ItineraryItemCardProps> = ({
                     e.stopPropagation();
                     setTransportOpen(false);
                   }}
-                  className="p-1 text-stone-400 hover:text-stone-700 transition-colors rounded-full hover:bg-stone-200"
-                  title="Chiudi"
+                  className="p-1 text-stone-400 hover:text-stone-700 transition-colors rounded-full hover:bg-stone-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-stone-700"
+                  aria-label="Chiudi"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -522,8 +653,9 @@ export const ItineraryItemCard: React.FC<ItineraryItemCardProps> = ({
                       onTransportSelect(item.id, m.key);
                       setTransportOpen(false);
                     }}
-                    className={`h-9 rounded flex items-center justify-center text-lg leading-none transition-colors ${item.transportMode === m.key ? 'bg-amber-100 ring-1 ring-amber-400' : 'hover:bg-stone-200'}`}
-                    title={m.label}
+                    className={`flex h-9 items-center justify-center rounded text-lg leading-none transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-stone-700 ${item.transportMode === m.key ? 'bg-amber-100 ring-1 ring-amber-400' : 'hover:bg-stone-200'}`}
+                    aria-label={m.label}
+                    aria-pressed={item.transportMode === m.key}
                   >
                     <span>{m.emoji}</span>
                   </button>
@@ -536,7 +668,7 @@ export const ItineraryItemCard: React.FC<ItineraryItemCardProps> = ({
                     onTransportSelect(item.id, '');
                     setTransportOpen(false);
                   }}
-                  className="mt-2 w-full text-[10px] font-semibold text-stone-500 hover:text-stone-800 py-1.5 rounded hover:bg-stone-200 transition-colors uppercase tracking-wider"
+                  className="mt-2 w-full rounded py-1.5 text-[10px] font-semibold uppercase tracking-wider text-stone-500 transition-colors hover:bg-stone-200 hover:text-stone-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-stone-700"
                 >
                   Rimuovi mezzo
                 </button>
@@ -557,8 +689,9 @@ export const ItineraryItemCard: React.FC<ItineraryItemCardProps> = ({
               <div className="w-12 flex flex-col items-center justify-center shrink-0 h-full z-floating-panel relative pointer-events-auto leading-[1.75rem] border-r border-stone-300/30">
                 {editingTimeId === item.id ? (
                   <select
-                    autoFocus
-                    className={`w-full bg-transparent text-stone-900 border-b border-stone-500 focus:outline-none p-0 h-full leading-[1.75rem] appearance-none text-center ${timeSlotStyle}`}
+                    ref={timeSelectRef}
+                    className={`w-full bg-transparent text-stone-900 border-b border-stone-500 p-0 h-full leading-[1.75rem] appearance-none text-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-amber-600 ${timeSlotStyle}`}
+                    aria-label="Orario della tappa"
                     value={item.timeSlotStr}
                     onChange={(e) => {
                       onTimeChange(item.id, e.target.value, dayIndex);
@@ -578,8 +711,10 @@ export const ItineraryItemCard: React.FC<ItineraryItemCardProps> = ({
                 ) : (
                   <button
                     type="button"
+                    ref={timeButtonRef}
                     onClick={() => onSetEditingTime(item.id)}
-                    className={`${timeSlotStyle} leading-[1.75rem] flex items-center justify-center w-full h-full hover:text-amber-700`}
+                    className={`${timeSlotStyle} leading-[1.75rem] flex items-center justify-center w-full h-full hover:text-amber-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-amber-600`}
+                    aria-label={`Orario ${item.timeSlotStr || 'non impostato'}`}
                   >
                     {item.timeSlotStr || (
                       <span className="text-stone-400 font-mono text-xs">--:--</span>
@@ -593,49 +728,66 @@ export const ItineraryItemCard: React.FC<ItineraryItemCardProps> = ({
                 {item.isCustom ? (
                   isEditingNote ? (
                     <input
-                      autoFocus
-                      className={`flex-1 bg-transparent text-stone-900 placeholder-stone-500 focus:outline-none leading-[1.75rem] border-b border-stone-400 h-full truncate ${poiNameStyle}`}
+                      ref={noteInputRef}
+                      className={`flex-1 bg-transparent text-stone-900 placeholder-stone-500 leading-[1.75rem] border-b border-stone-400 h-full truncate focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-stone-700 ${poiNameStyle}`}
                       placeholder="Scrivi nota..."
-                      value={item.poi.description}
+                      value={noteText}
                       onChange={(e) => onNoteChange(item.id, e.target.value)}
                       onKeyDown={handleNoteKeyDown}
-                      onBlur={() => setIsEditingNote(false)}
+                      onBlur={closeNoteEditor}
                     />
                   ) : (
-                    <div
-                      onClick={() => setIsEditingNote(true)}
-                      className={`flex-1 leading-[1.75rem] h-full flex items-center cursor-text truncate hover:text-stone-700 ${poiNameStyle}`}
+                    <button
+                      type="button"
+                      ref={noteButtonRef}
+                      onClick={() => {
+                        dismissedBlankNoteRef.current = false;
+                        setIsEditingNote(true);
+                      }}
+                      aria-label={noteText.trim() ? 'Modifica nota' : 'Scrivi nota'}
+                      className={`flex h-full flex-1 cursor-text items-center truncate border-0 bg-transparent p-0 text-left leading-[1.75rem] hover:text-stone-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-stone-700 ${poiNameStyle}`}
                     >
-                      {item.poi.description || (
+                      {noteText || (
                         <span className="text-stone-400 italic">Clicca per scrivere...</span>
                       )}
-                    </div>
+                    </button>
                   )
                 ) : (
-                  <h4
-                    onClick={() => onViewDetail(item.poi)}
-                    className={`${poiNameStyle} truncate leading-[1.75rem] h-full flex items-center cursor-pointer hover:text-amber-700 transition-colors w-full`}
-                  >
-                    {item.poi.name}
+                  <h4 className="m-0 flex h-full min-w-0 w-full items-center">
+                    <button
+                      type="button"
+                      onClick={() => onViewDetail(item.poi)}
+                      className={`${poiNameStyle} h-full min-w-0 w-full truncate border-0 bg-transparent p-0 text-left leading-[1.75rem] cursor-pointer hover:text-amber-700 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-700`}
+                    >
+                      {item.poi.name}
+                    </button>
                   </h4>
                 )}
               </div>
 
               <div
-                className={`flex items-center justify-end z-dropdown gap-1 shrink-0 pl-1 pointer-events-auto ${isMobile ? 'pr-11' : 'pr-1'}`}
+                className={`flex items-center justify-end z-dropdown gap-1 shrink-0 pl-1 pointer-events-auto ${isMobile ? 'pr-12' : 'pr-1'}`}
               >
-                {userDist && (
+                {userDistLabel !== '' && (
                   <div className="flex items-center gap-0.5 text-[8px] md:text-[10px] font-bold text-emerald-600 bg-emerald-100/50 px-1 rounded border border-emerald-500/30 whitespace-nowrap shrink-0">
                     <Navigation className="w-2.5 h-2.5 fill-current transform rotate-45" />{' '}
-                    {userDist}km
+                    {userDistLabel}
                   </div>
                 )}
-                {!isBelowLg && (
+                {isBelowLg ? (
                   <button
                     type="button"
                     onClick={() => setShowDeleteConfirm(true)}
-                    className="opacity-0 group-hover:opacity-100 transition-all duration-150 p-1 text-stone-400 hover:text-red-500 cursor-pointer w-8 flex justify-center items-center pointer-events-auto"
-                    title="Elimina Tappa"
+                    className="sr-only pointer-events-none focus-visible:not-sr-only focus-visible:pointer-events-auto focus-visible:absolute focus-visible:right-1 focus-visible:top-0 focus-visible:z-30 focus-visible:inline-flex focus-visible:h-[1.75rem] focus-visible:items-center focus-visible:bg-white focus-visible:px-2 focus-visible:text-xs focus-visible:font-bold focus-visible:text-red-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-amber-600"
+                  >
+                    Elimina tappa
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowDeleteConfirm(true)}
+                    className="pointer-events-auto flex w-8 cursor-pointer items-center justify-center p-1 text-stone-400 opacity-100 transition-all duration-150 hover:text-red-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-amber-600 [@media(hover:hover)]:pointer-events-none [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:focus-visible:pointer-events-auto [@media(hover:hover)]:focus-visible:opacity-100 [@media(hover:hover)]:group-hover:pointer-events-auto [@media(hover:hover)]:group-hover:opacity-100"
+                    aria-label="Elimina tappa"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -652,19 +804,26 @@ export const ItineraryItemCard: React.FC<ItineraryItemCardProps> = ({
                 </div>
 
                 <div
-                  className={`flex-1 flex items-center min-w-0 h-full overflow-hidden pl-2 pointer-events-auto ${isMobile ? 'pr-11' : 'pr-9'}`}
+                  className={`flex-1 flex items-center min-w-0 h-full overflow-hidden pl-2 pointer-events-auto ${isMobile ? 'pr-12' : 'pr-9'}`}
                 >
                   {item.poi.address ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!item.poi.coords) return;
-                        openMap(item.poi.coords.lat, item.poi.coords.lng);
-                      }}
-                      className="text-[10px] text-stone-500 text-left hover:text-amber-700 truncate leading-[1.75rem] h-full w-full font-medium"
-                    >
-                      {item.poi.address}
-                    </button>
+                    hasGeographicCoords(item.poi.coords) ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!hasGeographicCoords(item.poi.coords)) return;
+                          openMap(item.poi.coords.lat, item.poi.coords.lng);
+                        }}
+                        className="h-full w-full truncate text-left text-[10px] font-medium leading-[1.75rem] text-stone-500 hover:text-amber-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-amber-600"
+                        aria-label={`Apri la mappa: ${item.poi.address}`}
+                      >
+                        {item.poi.address}
+                      </button>
+                    ) : (
+                      <span className="h-full w-full truncate text-left text-[10px] font-medium leading-[1.75rem] text-stone-500">
+                        {item.poi.address}
+                      </span>
+                    )
                   ) : (
                     <span className="text-[9px] text-stone-400 italic leading-[1.75rem] h-full flex items-center">
                       Nessun indirizzo
@@ -676,15 +835,14 @@ export const ItineraryItemCard: React.FC<ItineraryItemCardProps> = ({
           </div>
         </div>
 
-        {/* PULSANTE SPOSTA (mobile): posizionato in assoluto e centrato verticalmente
-                sull'INTERO blocco (1 riga per le note, 2 per le tappe). Spostato leggermente a
-                sinistra dal bordo destro così resta sempre staccato dalla barra grigia dello swipe. */}
+        {/* PULSANTE SPOSTA (sotto lg): assoluto e centrato sul blocco. right-4 lo stacca
+                dal bordo dello swipe senza cambiare misura del pulsante. */}
         {isMobile && (
           <button
             type="button"
             onClick={() => onMobileMoveClick(item)}
-            className="absolute right-3 top-1/2 -translate-y-1/2 z-dropdown pointer-events-auto flex items-center justify-center w-7 h-6 rounded-lg bg-indigo-50 text-indigo-600 border border-indigo-200 shadow-sm hover:bg-indigo-100 hover:text-indigo-700 hover:border-indigo-300 active:scale-95 transition-all"
-            title="Sposta tappa in un altro giorno"
+            className="pointer-events-auto absolute right-4 top-1/2 z-dropdown flex h-6 w-7 -translate-y-1/2 items-center justify-center rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-600 shadow-sm transition-all hover:border-indigo-300 hover:bg-indigo-100 hover:text-indigo-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-indigo-700 active:scale-95"
+            aria-label="Sposta tappa in un altro giorno"
           >
             <ArrowRightLeft className="w-3.5 h-3.5" />
           </button>
@@ -705,7 +863,7 @@ export const ItineraryItemCard: React.FC<ItineraryItemCardProps> = ({
           variant="danger"
           icon={<Trash2 className="w-8 h-8 text-red-500" />}
         />
-      </div>
+      </article>
     </SwipeToDelete>
   );
 };

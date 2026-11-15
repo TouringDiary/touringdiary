@@ -1,7 +1,7 @@
 import { PLAN_TYPES } from '../../constants/planTypes';
 import type { PointOfInterest } from '../../types';
 import type { Json } from '../../types/database';
-import type { ResolvedSponsor, Sponsor, SponsorRequest } from '../../types/models/Sponsor';
+import type { ResolvedSponsor } from '../../types/models/Sponsor';
 import { supabase } from '../supabaseClient';
 import { getTodayDateString } from './_internalTypes';
 import { dedupeById, type SponsorTerritory, sponsorPinCoords } from './sponsorRegionalVisibility';
@@ -406,16 +406,6 @@ export const getSponsorsByOwner = async (ownerId: string): Promise<ResolvedSpons
     );
     throw error;
   }
-};
-
-/**
- * @deprecated Mantenuta temporaneamente durante la migrazione DL-017 (Fase 2.3) esclusivamente
- * per intercettare eventuali consumer legacy. Qualsiasi chiamata indica un percorso non migrato.
- * Percorso corretto: {@link activateSponsorFromRequestAsync} in `sponsorActivationService.ts`.
- * Rimozione completa quando non esisteranno più riferimenti nel codebase (grep `createSponsorFromRequest`).
- */
-export const createSponsorFromRequest = async (_requestData: SponsorRequest): Promise<Sponsor> => {
-  throw new Error('createSponsorFromRequest è deprecata. Usare activateSponsorFromRequestAsync.');
 };
 
 /**

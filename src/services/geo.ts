@@ -10,7 +10,14 @@ export const calculateDistance = (
   lat2: number,
   lon2: number,
 ): number => {
-  if (!lat1 || !lon1 || !lat2 || !lon2) return 0;
+  if (
+    !Number.isFinite(lat1) ||
+    !Number.isFinite(lon1) ||
+    !Number.isFinite(lat2) ||
+    !Number.isFinite(lon2)
+  ) {
+    return 0;
+  }
 
   const R = 6371; // Raggio della terra in km
   const dLat = deg2rad(lat2 - lat1);

@@ -1,6 +1,9 @@
 import type React from 'react';
+import { QuoteText } from '@/components/common/QuoteText';
 import { constructClassName, useDynamicStyles } from '../../../hooks/useDynamicStyles';
 import type { StyleRule } from '../../../types/designSystem';
+import { isDiaryQuoteKey } from '../../../utils/quoteText';
+import { type EditorialNode, editorialPreviewNodes } from './editorialPreview';
 import type { StyleRuleEditorMeta } from './editorTypes';
 import {
   FoundationButtonPreview,
@@ -22,6 +25,7 @@ interface PreviewProps {
   styleClass: string;
   componentKey: string;
   isMobile?: boolean;
+  compact?: boolean;
   previewMeta?: StyleRuleEditorMeta;
 }
 
@@ -48,42 +52,44 @@ const resolveText = (rule: StyleRule, key: string): string => {
   return PREVIEW_TEXT[baseKey] ?? PREVIEW_TEXT[key] ?? key;
 };
 
-// ── Typography fallback ───────────────────────────────────────────────────────
-//
-// Usato da TypographyPreview quando previewMeta.preview_content non è fornito.
-// Stringa tipizzata, nessun template literal con indentazione ambigua.
-/**
- * Boundary centralizzato per rendering HTML editoriale.
- *
- * Il contenuto proviene esclusivamente da metadata admin-side,
- * non da input pubblico utente.
- *
- * Se in futuro servirà sanitizzazione,
- * questa funzione diventerà il punto unico di enforcement.
- */
-const renderPreviewHtml = (html: string): { __html: string } => ({
-  __html: html,
-});
-const TYPOGRAPHY_FALLBACK_HTML: string = [
-  '<h1>Titolo pagina</h1>',
-  '<h2>Sottotitolo sezione</h2>',
-  '<p>Testo di paragrafo per preview tipografico.</p>',
-  '<ul><li>Voce elenco</li><li>Voce elenco</li></ul>',
-].join('');
-
 // ── Preview Components ────────────────────────────────────────────────────────
 
-// Attivata via metadata: preview_type === 'html'.
-// Legge preview_content dai metadata editor; usa TYPOGRAPHY_FALLBACK_HTML se assente.
-// NON è accoppiata a nessuna section label.
-const TypographyPreview: React.FC<PreviewProps> = ({ styleClass, previewMeta }) => (
-  <div
-    className={`prose prose-invert max-w-none ${styleClass} break-words`}
-    dangerouslySetInnerHTML={renderPreviewHtml(
-      previewMeta?.preview_content ?? TYPOGRAPHY_FALLBACK_HTML,
-    )}
-  />
-);
+function occurrenceKey(seen: Map<string, number>, label: string): string {
+  const next = (seen.get(label) ?? 0) + 1;
+  seen.set(label, next);
+  return `${label}:${next}`;
+}
+
+function EditorialBlock({ node }: { node: EditorialNode }) {
+  if (node.kind === 'ul') {
+    const seen = new Map<string, number>();
+    return (
+      <ul>
+        {node.items.map((item) => (
+          <li key={occurrenceKey(seen, item)}>{item}</li>
+        ))}
+      </ul>
+    );
+  }
+  const Tag = node.kind;
+  return <Tag>{node.text}</Tag>;
+}
+
+// Attivata da preview_kind === 'typography'.
+// Il documento è h1, h2, p e ul/li: elementi React, non HTML iniettato.
+const TypographyPreview: React.FC<PreviewProps> = ({ styleClass, previewMeta }) => {
+  const nodes = editorialPreviewNodes(previewMeta?.preview_content);
+  const seen = new Map<string, number>();
+  return (
+    <div className={`prose prose-invert max-w-none ${styleClass} break-words`}>
+      {nodes.map((node) => {
+        const label =
+          node.kind === 'ul' ? `ul:${node.items.join('\n')}` : `${node.kind}:${node.text}`;
+        return <EditorialBlock key={occurrenceKey(seen, label)} node={node} />;
+      })}
+    </div>
+  );
+};
 
 const GenericPreview: React.FC<PreviewProps> = ({ rule, styleClass, componentKey }) => {
   const text = resolveText(rule, componentKey);
@@ -103,39 +109,58 @@ const AdminPreview: React.FC<PreviewProps> = ({ rule, styleClass, componentKey }
   </div>
 );
 
-const CityCardPreview: React.FC<PreviewProps> = ({ styleClass, componentKey, isMobile }) => {
+function cityCardBaseKey(componentKey: string): string {
+  return componentKey.endsWith('_mobile') ? componentKey.slice(0, -'_mobile'.length) : componentKey;
+}
+
+const CityCardPreview: React.FC<PreviewProps> = ({ rule, styleClass, componentKey, isMobile }) => {
   const cachedTitle = useDynamicStyles('city_card_title', isMobile);
   const cachedSub = useDynamicStyles('city_card_sub', isMobile);
+  const baseKey = cityCardBaseKey(componentKey);
 
-  const titleClass = componentKey === 'city_card_title' ? styleClass : cachedTitle;
-  const subClass = componentKey === 'city_card_sub' ? styleClass : cachedSub;
+  const titleClass = baseKey === 'city_card_title' ? styleClass : cachedTitle;
+  const subClass = baseKey === 'city_card_sub' ? styleClass : cachedSub;
+  const editedText = rule.preview_text?.trim() ? rule.preview_text : null;
 
   const activeRing = (key: string) =>
-    componentKey === key ? 'outline-2 outline-dashed outline-indigo-500' : '';
+    baseKey === key ? 'outline-2 outline-dashed outline-indigo-500' : '';
 
   return (
     <div className="rounded-lg shadow-lg bg-slate-800 w-48 h-64 flex flex-col justify-end p-4 text-white relative overflow-hidden">
       <div className="absolute inset-0 bg-black/30" />
       <div className={`${titleClass} ${activeRing('city_card_title')} break-words`}>
-        {PREVIEW_TEXT.city_card_title}
+        {baseKey === 'city_card_title' && editedText ? editedText : PREVIEW_TEXT.city_card_title}
       </div>
-      <div className={`${subClass}   ${activeRing('city_card_sub')}   break-words`}>
-        {PREVIEW_TEXT.city_card_sub}
+      <div className={`${subClass} ${activeRing('city_card_sub')} break-words`}>
+        {baseKey === 'city_card_sub' && editedText ? editedText : PREVIEW_TEXT.city_card_sub}
       </div>
     </div>
   );
 };
 
-const DiaryPreview: React.FC<PreviewProps> = ({ rule, styleClass, componentKey }) => (
-  <div className="bg-slate-800 p-4 rounded-lg w-full">
-    <h1
-      className={`${styleClass} ${componentKey === 'diary_title' ? 'outline-2 outline-dashed outline-indigo-500' : ''} break-words`}
-    >
-      {resolveText(rule, componentKey)}
-    </h1>
-    <div className="mt-2 text-sm text-slate-400 break-words">Contenuto del diario...</div>
-  </div>
-);
+const DiaryPreview: React.FC<PreviewProps> = ({ rule, styleClass, componentKey, compact }) => {
+  const rawQuote = rule.preview_text ?? '';
+  const quoteText = rawQuote.trim().length > 0 ? rawQuote : resolveText(rule, componentKey);
+
+  return (
+    <div className={`bg-slate-800 rounded-lg w-full ${compact ? 'px-3 py-2' : 'p-4'}`}>
+      {isDiaryQuoteKey(componentKey) ? (
+        <h3 className={`${styleClass} whitespace-pre-line break-words text-center`}>
+          <QuoteText text={quoteText} />
+        </h3>
+      ) : (
+        <h1
+          className={`${styleClass} ${componentKey === 'diary_title' ? 'outline-2 outline-dashed outline-indigo-500' : ''} break-words`}
+        >
+          {resolveText(rule, componentKey)}
+        </h1>
+      )}
+      <div className={`${compact ? 'mt-1 text-xs' : 'mt-2 text-sm'} text-slate-400 break-words`}>
+        Contenuto del diario...
+      </div>
+    </div>
+  );
+};
 
 // Puramente visuale: distingue shape (testo / linea / dot) dal component_key.
 // Nessun context hook applicativo.
@@ -186,7 +211,7 @@ const JourneyPreview: React.FC<PreviewProps> = ({ rule, styleClass, componentKey
 //
 // Tre strategie distinte, risolte in ordine di priorità:
 //
-//   1. 'meta'    — controlla previewMeta.preview_type (massima priorità, intento esplicito).
+//   1. 'meta'    — controlla previewMeta.preview_kind (massima priorità, intento esplicito).
 //                  NON accoppiata a section labels né a component_key patterns.
 //
 //   2. 'prefix'  — controlla componentKey.startsWith(prefix).
@@ -303,6 +328,7 @@ interface ComponentPreviewHostProps {
   meta?: StyleRuleEditorMeta;
   isLarge?: boolean;
   isMobile?: boolean;
+  compact?: boolean;
 }
 
 const ComponentPreviewHost: React.FC<ComponentPreviewHostProps> = ({
@@ -311,6 +337,7 @@ const ComponentPreviewHost: React.FC<ComponentPreviewHostProps> = ({
   meta,
   isLarge = false,
   isMobile = false,
+  compact = false,
 }) => {
   const styleClass = constructClassName(rule);
   const resolvedMeta =
@@ -318,7 +345,8 @@ const ComponentPreviewHost: React.FC<ComponentPreviewHostProps> = ({
   const PreviewComponent = resolvePreviewComponent(componentKey, resolvedMeta);
 
   const containerClasses = [
-    'flex items-center justify-center p-4 w-full overflow-hidden',
+    'flex items-center justify-center w-full overflow-hidden',
+    compact ? 'p-2' : 'p-4',
     isLarge ? 'min-h-[180px]' : '',
     isMobile ? 'max-w-xs' : 'max-w-lg',
   ]
@@ -332,6 +360,7 @@ const ComponentPreviewHost: React.FC<ComponentPreviewHostProps> = ({
         styleClass={styleClass}
         componentKey={componentKey}
         isMobile={isMobile}
+        compact={compact}
         previewMeta={resolvedMeta}
       />
     </div>

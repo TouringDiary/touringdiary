@@ -19,7 +19,6 @@ import {
 } from '../../services/ai/generators/peopleCompletenessPipeline';
 import { getCorrectCategory } from '../../services/ai/utils/taxonomyUtils';
 import { getRegistryCitySlugById, resolveCanonicalCityId } from '../../services/city/cityIdService';
-import { scheduleCityHeroWikimediaDiscovery } from '../../services/city/cityRealImageDiscoveryService';
 import type {
   SaveCityEventInput,
   SaveCityGuideInput,
@@ -287,7 +286,6 @@ export const useAiMagicCity = (
         let existingPoiNames: string[] = [];
         let sectionPlan = MAGIC_CITY_GENERATE_ALL_SECTIONS;
         let createPois = true;
-        let discoveryName = operationName;
 
         if (isUpdateMode && requestedCityId) {
           const prefetch = await prefetchMagicCityUpdate(requestedCityId, {
@@ -443,7 +441,6 @@ export const useAiMagicCity = (
                   );
                 }
                 const savedName = isUpdateMode && persistedName ? persistedName : operationName;
-                discoveryName = savedName;
 
                 const cityPayload = {
                   id: cityId,
@@ -493,14 +490,6 @@ export const useAiMagicCity = (
               },
               saveCityDetails: (payload) => saveCityDetails(payload),
             });
-            try {
-              // La funzione restituisce void: i rifiuti della scoperta restano nel servizio.
-              scheduleCityHeroWikimediaDiscovery(cityId, discoveryName, 'magic_add');
-            } catch (error) {
-              addLog(
-                `Pianificazione immagine hero non riuscita: ${error instanceof Error ? error.message : String(error)}. Lo STEP 1 resta salvato.`,
-              );
-            }
 
             let peopleSaved = 0;
             try {
