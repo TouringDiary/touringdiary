@@ -3,10 +3,12 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig, loadEnv } from 'vite';
 import { nodePolyfills } from 'vite-plugin-node-polyfills';
+import { applyPublicSiteOriginToHtml, resolvePublicSiteOrigin } from './src/config/publicSite';
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', '');
   const tunnelHmr = (env.DEV_HMR_TUNNEL || process.env.DEV_HMR_TUNNEL || '') === '1';
+  const publicSiteOrigin = resolvePublicSiteOrigin(env.VITE_PUBLIC_SITE_ORIGIN);
 
   return {
     server: {
@@ -41,6 +43,12 @@ export default defineConfig(({ mode }) => {
     },
 
     plugins: [
+      {
+        name: 'public-site-origin',
+        transformIndexHtml(html) {
+          return applyPublicSiteOriginToHtml(html, publicSiteOrigin);
+        },
+      },
       react(),
       tailwindcss(),
       nodePolyfills({

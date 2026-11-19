@@ -1,5 +1,8 @@
-import { Document, Image, Link, Page, Text, View } from '@react-pdf/renderer';
+import { Document, Image, Link, Page, StyleSheet, Text, View } from '@react-pdf/renderer';
 import type React from 'react';
+import { Fragment } from 'react';
+import { diaryNotesNodeKey } from '@/components/features/diary/notes/diaryNotesNodeKey';
+import { publicSiteHost, publicSiteUrl } from '@/config/publicSite';
 import { normalizeDiaryNotesState } from '@/domain/diary/diaryNotesState';
 import type { DiaryNotesMark, DiaryNotesNode, DiaryNotesState } from '@/types/models/DiaryNotes';
 import {
@@ -33,8 +36,8 @@ const Header = ({ logo }: { logo: string }) => (
   <View style={styles.headerFixed} fixed>
     <View style={styles.headerBrandRow}>
       <Image src={logo} style={styles.headerLogoImage} />
-      <Link src="https://touringdiary-it.com/" style={styles.headerLink}>
-        touringdiary-it.com
+      <Link src={publicSiteUrl('/')} style={styles.headerLink}>
+        {publicSiteHost()}
       </Link>
     </View>
     <View style={styles.headerRule} />
@@ -42,6 +45,56 @@ const Header = ({ logo }: { logo: string }) => (
 );
 
 /** Footer editoriale fisso: separatore + «Pagina X di Y» su ogni foglio. */
+function isUsableImage(value: string | undefined): value is string {
+  return typeof value === 'string' && /^data:image\/(?:png|jpe?g);base64,/i.test(value.trim());
+}
+
+function resourceLabel(type: string | undefined): string {
+  const normalized = (type || '').toLowerCase();
+  if (normalized === 'operator' || normalized.includes('agency')) return 'Tour Operator';
+  if (normalized === 'guide') return 'Guida Turistica';
+  if (normalized === 'service') return 'Servizio';
+  return 'Partner';
+}
+
+const resourceStyles = StyleSheet.create({
+  header: {
+    marginTop: 8,
+    marginBottom: 16,
+    borderBottomWidth: 2,
+    borderBottomColor: COLORS.lightGrey,
+    paddingBottom: 5,
+  },
+  title: {
+    fontFamily: 'Helvetica-Bold',
+    fontSize: 16,
+    color: COLORS.darkGrey,
+    textTransform: 'uppercase',
+  },
+  row: {
+    flexDirection: 'row',
+    borderBottomWidth: 1,
+    borderBottomColor: '#e2e8f0',
+    paddingVertical: 6,
+  },
+  name: {
+    width: '40%',
+    fontFamily: 'Helvetica-Bold',
+    fontSize: 11,
+    color: COLORS.darkGrey,
+  },
+  type: {
+    width: '25%',
+    fontSize: 11,
+    color: COLORS.lightGrey,
+  },
+  contact: {
+    width: '35%',
+    fontSize: 11,
+    color: COLORS.lightGrey,
+  },
+});
+
 const PageFooter = () => (
   <View style={styles.footerFixed} fixed>
     <View style={styles.footerSeparator} />
@@ -62,7 +115,7 @@ const CoverPage = ({
   logo: string;
   options: TravelDocumentOptions;
 }) => {
-  const images = itinerary.citiesInfo.map((c) => c.heroImageBase64).filter(Boolean) as string[];
+  const images = itinerary.citiesInfo.map((city) => city.heroImageBase64).filter(isUsableImage);
 
   const plan = buildHeroCoverCollagePlan(images.length);
 
@@ -353,8 +406,15 @@ function getTextColor(marks: DiaryNotesMark[] | undefined): string | null {
 
 function renderInlineNode(node: DiaryNotesNode, key: string): React.ReactNode {
   if (node.type !== 'text') {
-    if (!node.content?.length) return null;
-    return node.content.map((child, index) => renderInlineNode(child, `${key}-${index}`));
+    const children = node.content ?? [];
+    if (children.length === 0) return null;
+    return (
+      <Fragment key={key}>
+        {children.map((child, index) =>
+          renderInlineNode(child, diaryNotesNodeKey(child, children, index)),
+        )}
+      </Fragment>
+    );
   }
 
   const bold = hasMark(node.marks, 'bold');
@@ -381,33 +441,31 @@ function renderInlineNode(node: DiaryNotesNode, key: string): React.ReactNode {
   );
 }
 
-function renderInlineNodes(
-  nodes: DiaryNotesNode[] | undefined,
-  keyPrefix: string,
-): React.ReactNode {
-  return nodes?.map((node, index) => renderInlineNode(node, `${keyPrefix}-${index}`)) ?? null;
+function renderInlineNodes(nodes: DiaryNotesNode[] | undefined): React.ReactNode {
+  if (!nodes) return null;
+  return nodes.map((node, index) => renderInlineNode(node, diaryNotesNodeKey(node, nodes, index)));
 }
 
-function renderListItemBody(node: DiaryNotesNode, keyPrefix: string): React.ReactNode {
-  return (
-    node.content?.map((child, index) => {
-      if (child.type === 'paragraph') {
-        return (
-          <Text key={`${keyPrefix}-p-${index}`} style={diaryNoteStyles.paragraph}>
-            {renderInlineNodes(child.content, `${keyPrefix}-p-${index}`)}
-          </Text>
-        );
-      }
-      return renderDiaryNoteBlock(child, `${keyPrefix}-b-${index}`);
-    }) ?? null
-  );
+function renderListItemBody(node: DiaryNotesNode): React.ReactNode {
+  const children = node.content ?? [];
+  return children.map((child, index) => {
+    const key = diaryNotesNodeKey(child, children, index);
+    if (child.type === 'paragraph') {
+      return (
+        <Text key={key} style={diaryNoteStyles.paragraph}>
+          {renderInlineNodes(child.content)}
+        </Text>
+      );
+    }
+    return renderDiaryNoteBlock(child, key);
+  });
 }
 
 function renderDiaryNoteBlock(node: DiaryNotesNode, key: string): React.ReactNode {
   if (node.type === 'heading') {
     return (
       <Text key={key} style={diaryNoteStyles.heading}>
-        {renderInlineNodes(node.content, key)}
+        {renderInlineNodes(node.content)}
       </Text>
     );
   }
@@ -415,22 +473,21 @@ function renderDiaryNoteBlock(node: DiaryNotesNode, key: string): React.ReactNod
   if (node.type === 'paragraph') {
     return (
       <Text key={key} style={diaryNoteStyles.paragraph}>
-        {renderInlineNodes(node.content, key)}
+        {renderInlineNodes(node.content)}
       </Text>
     );
   }
 
   if (node.type === 'bulletList' || node.type === 'orderedList') {
+    const items = node.content ?? [];
     return (
       <View key={key}>
-        {node.content?.map((item, index) => (
-          <View key={`${key}-item-${index}`} style={diaryNoteStyles.listRow}>
+        {items.map((item, index) => (
+          <View key={diaryNotesNodeKey(item, items, index)} style={diaryNoteStyles.listRow}>
             <Text style={diaryNoteStyles.listMarker}>
               {node.type === 'orderedList' ? `${index + 1}.` : '•'}
             </Text>
-            <View style={diaryNoteStyles.listBody}>
-              {renderListItemBody(item, `${key}-item-${index}`)}
-            </View>
+            <View style={diaryNoteStyles.listBody}>{renderListItemBody(item)}</View>
           </View>
         ))}
       </View>
@@ -438,16 +495,15 @@ function renderDiaryNoteBlock(node: DiaryNotesNode, key: string): React.ReactNod
   }
 
   if (node.type === 'taskList') {
+    const items = node.content ?? [];
     return (
       <View key={key}>
-        {node.content?.map((item, index) => (
-          <View key={`${key}-task-${index}`} style={diaryNoteStyles.listRow}>
+        {items.map((item, index) => (
+          <View key={diaryNotesNodeKey(item, items, index)} style={diaryNoteStyles.listRow}>
             <Text style={diaryNoteStyles.listMarker}>
               {item.attrs?.checked === true ? '[x]' : '[ ]'}
             </Text>
-            <View style={diaryNoteStyles.listBody}>
-              {renderListItemBody(item, `${key}-task-${index}`)}
-            </View>
+            <View style={diaryNoteStyles.listBody}>{renderListItemBody(item)}</View>
           </View>
         ))}
       </View>
@@ -455,7 +511,14 @@ function renderDiaryNoteBlock(node: DiaryNotesNode, key: string): React.ReactNod
   }
 
   if (node.content?.length) {
-    return node.content.map((child, index) => renderDiaryNoteBlock(child, `${key}-${index}`));
+    const children = node.content;
+    return (
+      <Fragment key={key}>
+        {children.map((child, index) =>
+          renderDiaryNoteBlock(child, diaryNotesNodeKey(child, children, index)),
+        )}
+      </Fragment>
+    );
   }
 
   return null;
@@ -472,15 +535,15 @@ const DiaryNotesPages: React.FC<{
       <Header logo={logo} />
       <Text style={diaryNoteStyles.pageTitle}>Note di Viaggio</Text>
 
-      {state.tabs.map((tab, tabIndex) => {
+      {state.tabs.map((tab) => {
         const blocks = tab.document.content;
 
         return (
           <View key={tab.id} style={diaryNoteStyles.tabSection}>
             <Text style={diaryNoteStyles.tabTitle}>{tab.title}</Text>
             {blocks.length > 0 ? (
-              blocks.map((node, nodeIndex) =>
-                renderDiaryNoteBlock(node, `tab-${tabIndex}-${nodeIndex}`),
+              blocks.map((node, index) =>
+                renderDiaryNoteBlock(node, diaryNotesNodeKey(node, blocks, index)),
               )
             ) : (
               <Text style={diaryNoteStyles.emptyText}>Nessun contenuto.</Text>
@@ -494,10 +557,32 @@ const DiaryNotesPages: React.FC<{
   );
 };
 
-export const TravelDocument = ({ itinerary, logoBase64, options }: TravelDocumentProps) => {
-  const timelineItems = itinerary.items.filter((i) => !i.isResource);
+const ResourcesPage = ({ items, logo }: { items: PreparedItineraryItem[]; logo: string }) => (
+  <Page size="A4" style={styles.page}>
+    <Header logo={logo} />
+    <View style={resourceStyles.header}>
+      <Text style={resourceStyles.title}>Contatti e Risorse</Text>
+    </View>
+    {items.map((item) => (
+      <View key={item.id} style={resourceStyles.row}>
+        <Text style={resourceStyles.name}>{item.poi.name}</Text>
+        <Text style={resourceStyles.type}>{resourceLabel(item.poi.resourceType)}</Text>
+        <Text style={resourceStyles.contact}>
+          {item.poi.contactInfo?.phone || item.poi.address || '-'}
+        </Text>
+      </View>
+    ))}
+    <PageFooter />
+  </Page>
+);
 
-  const days = Array.from(new Set(timelineItems.map((i) => i.dayIndex))).sort((a, b) => a - b);
+export const TravelDocument = ({ itinerary, logoBase64, options }: TravelDocumentProps) => {
+  const timelineItems = itinerary.items.filter((item) => !item.isResource);
+  const resourceItems = options.resources ? itinerary.items.filter((item) => item.isResource) : [];
+
+  const days = Array.from(new Set(timelineItems.map((item) => item.dayIndex))).sort(
+    (a, b) => a - b,
+  );
 
   return (
     <Document>
@@ -509,11 +594,13 @@ export const TravelDocument = ({ itinerary, logoBase64, options }: TravelDocumen
         <VisualDayPage
           key={dayIdx}
           dayIndex={dayIdx}
-          items={timelineItems.filter((i) => i.dayIndex === dayIdx)}
+          items={timelineItems.filter((item) => item.dayIndex === dayIdx)}
           options={options}
           logo={logoBase64}
         />
       ))}
+
+      {resourceItems.length > 0 && <ResourcesPage items={resourceItems} logo={logoBase64} />}
 
       {options.travelNotes && itinerary.diaryNotes && (
         <DiaryNotesPages notesState={itinerary.diaryNotes} logo={logoBase64} />

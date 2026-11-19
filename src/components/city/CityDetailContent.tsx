@@ -26,7 +26,12 @@ import {
 } from '../../services/sponsorService';
 import type { CityDetails, CitySummary, PointOfInterest, SuggestionType } from '../../types/index';
 import { isPoiNew } from '../../utils/common';
-import { injectJsonLd, type RouteSeo, updateCityMetadata } from '../../utils/seo';
+import {
+  clearCityMetadata,
+  injectJsonLd,
+  type RouteSeo,
+  updateCityMetadata,
+} from '../../utils/seo';
 import { CityInfoModal } from '../modals/CityInfoModal';
 import { CultureCornerModal } from '../modals/CultureCornerModal';
 import { HistoryModal } from '../modals/HistoryModal';
@@ -209,6 +214,7 @@ export const CityDetailContent: React.FC<CityDetailContentProps> = ({
 
     return () => {
       if (cleanupJson) cleanupJson();
+      clearCityMetadata();
     };
   }, [city, loading]);
 

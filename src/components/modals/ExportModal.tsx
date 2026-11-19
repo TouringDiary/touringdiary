@@ -16,16 +16,37 @@ import {
   Square,
 } from 'lucide-react';
 import type React from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { diaryNotesHasMeaningfulContent } from '@/components/features/diary/notes/diaryNotesDocumentToPlainText';
+import { diaryNotesNodeKey } from '@/components/features/diary/notes/diaryNotesNodeKey';
 import { BaseFullscreenModalShell } from '@/components/modals/shell/BaseFullscreenModalShell';
+import { publicSiteHost } from '@/config/publicSite';
 import { useItinerary } from '@/context/ItineraryContext';
 import { normalizeDiaryNotesState } from '@/domain/diary/diaryNotesState';
 import { useDynamicStyles } from '@/hooks/useDynamicStyles';
 import type { DiaryNotesNode } from '@/types/models/DiaryNotes';
 import { useLogoRasterizer } from '../../hooks/useLogoRasterizer';
 import { ensureNodePdfPolyfills } from '../../utils/ensureNodePdfPolyfills';
-import { generateTextFile, generateWordDocument } from '../../utils/exportGenerators';
+import {
+  buildExportFilename,
+  generateTextFile,
+  generateWordDocument,
+  isCoverImage,
+} from '../../utils/exportGenerators';
+import {
+  exportDownloadIsCurrent,
+  exportGenerationStillCurrent,
+  exportPreparationRevision,
+  exportPreparedResultIsCurrent,
+} from '../../utils/exportPreparationRevision';
 import { buildHeroCoverCollagePlan } from '../../utils/heroCoverCollagePlan';
 import {
   logPdfImagePipeline,
@@ -38,6 +59,18 @@ import {
   type PreparedItineraryItem,
   prepareItineraryForPdf,
 } from '../../utils/pdfUtils';
+import {
+  PREVIEW_A4_WIDTH_PX,
+  PREVIEW_PHOTO_SIDE_H,
+  PREVIEW_TIMELINE_MAIN_FLEX,
+  PREVIEW_TIMELINE_SIDE_FLEX,
+  type PreviewFlowBlock,
+  type PreviewMeasure,
+  packPreviewBlocksIntoPages,
+  previewBlockKey,
+  previewContentWidth,
+  previewMeasure,
+} from './exportPreviewLayout';
 
 interface ExportModalProps {
   isOpen: boolean;
@@ -90,136 +123,168 @@ interface OptionRowProps {
   disabled?: boolean;
 }
 
-/** Anteprima A4: larghezza fissa; altezza = proporzione 210Ã—297. */
-const PREVIEW_A4_WIDTH_PX = 540;
-const PREVIEW_A4_HEIGHT_PX = Math.round(PREVIEW_A4_WIDTH_PX * (297 / 210));
-const PREVIEW_PAGE_PAD_PX = 32;
-const PREVIEW_SHEET_HEADER_PX = 56;
-/** Area riservata al footer editoriale (separatore + numerazione), come nel PDF. */
-const PREVIEW_SHEET_FOOTER_PX = 36;
-/** Altezza utile corpo pagina (senza padding foglio, header logo e footer). */
-const PREVIEW_BODY_MAX_PX =
-  PREVIEW_A4_HEIGHT_PX -
-  PREVIEW_PAGE_PAD_PX * 2 -
-  PREVIEW_SHEET_HEADER_PX -
-  PREVIEW_SHEET_FOOTER_PX;
-
-/** Stima altezza blocco timeline — colonna testo (~75%). */
-const PREVIEW_TIMELINE_BASE_MAIN_H = 52;
-const PREVIEW_DESC_HEIGHT_CAP = 72;
-const PREVIEW_DESC_BASE_H = 24;
-const PREVIEW_DESC_LINE_H = 14;
-const PREVIEW_NOTES_BLOCK_H = 48;
-const PREVIEW_DISTANCE_BLOCK_H = 28;
-/** Stima altezza blocco timeline — colonna laterale (~25%). */
-const PREVIEW_DURATION_SIDE_H = 18;
-const PREVIEW_PHOTO_SIDE_H = 78;
-const PREVIEW_QR_MIN_H = 72;
-/** Flex 75/25 nella preview timeline (testo | durata+foto). */
-const PREVIEW_TIMELINE_MAIN_FLEX = '3 1 0%';
-const PREVIEW_TIMELINE_SIDE_FLEX = '1 1 0%';
-
-type PreviewExportOptions = {
-  coverIllustrated: boolean;
-  photos: boolean;
-  qrCodes: boolean;
-  summary: boolean;
-  details: boolean;
-  notes: boolean;
-  resources: boolean;
-  travelNotes: boolean;
-};
-
-type PreviewFlowBlock =
-  | { kind: 'day-title'; dayIndex: number; continued?: boolean }
-  | { kind: 'timeline-item'; item: PreparedItineraryItem }
-  | { kind: 'resources-title' }
-  | { kind: 'resource-row'; item: PreparedItineraryItem }
-  | { kind: 'notes-title' }
-  | { kind: 'notes-tab'; title: string; nodes: DiaryNotesNode[] };
-
-const estimatePreviewBlockHeight = (
-  block: PreviewFlowBlock,
-  opts: PreviewExportOptions,
-): number => {
-  switch (block.kind) {
-    case 'day-title':
-      return block.continued ? 36 : 44;
-    case 'timeline-item': {
-      // Layout 75/25: foto a destra → altezza guidata dal max(testo, durata+foto)
-      let mainH = PREVIEW_TIMELINE_BASE_MAIN_H;
-      if (opts.details && block.item.poi?.description) {
-        mainH += Math.min(
-          PREVIEW_DESC_HEIGHT_CAP,
-          PREVIEW_DESC_BASE_H +
-            Math.ceil((block.item.poi.description.length || 0) / 70) * PREVIEW_DESC_LINE_H,
-        );
-      }
-      if (opts.notes && block.item.notes) mainH += PREVIEW_NOTES_BLOCK_H;
-      if (block.item.distanceFromPrev != null && block.item.distanceFromPrev > 0) {
-        mainH += PREVIEW_DISTANCE_BLOCK_H;
-      }
-
-      let sideH = 8;
-      if (block.item.poi?.visitDuration) sideH += PREVIEW_DURATION_SIDE_H;
-      if (opts.photos && block.item.processedImage) sideH += PREVIEW_PHOTO_SIDE_H;
-
-      let h = Math.max(mainH, sideH);
-      if (opts.qrCodes && block.item.qrCodeUrl) h = Math.max(h, PREVIEW_QR_MIN_H);
-      return h;
-    }
-    case 'resources-title':
-      return 44;
-    case 'resource-row':
-      return 36;
-    case 'notes-title':
-      return 44;
-    case 'notes-tab':
-      return 40 + Math.max(PREVIEW_NOTES_BLOCK_H, block.nodes.length * 22);
-    default:
-      return 40;
+function renderNoteInline(node: DiaryNotesNode, key: string): React.ReactNode {
+  if (node.type !== 'text') {
+    const children = node.content ?? [];
+    if (children.length === 0) return null;
+    return (
+      <Fragment key={key}>
+        {children.map((child, index) =>
+          renderNoteInline(child, diaryNotesNodeKey(child, children, index)),
+        )}
+      </Fragment>
+    );
   }
-};
 
-/** Packing greedy: blocchi che non entrano passano alla pagina successiva (WYSIWYG). */
-const packPreviewBlocksIntoPages = (
-  blocks: PreviewFlowBlock[],
-  opts: PreviewExportOptions,
-  maxBodyPx: number,
-): PreviewFlowBlock[][] => {
-  if (blocks.length === 0) return [];
-  const pages: PreviewFlowBlock[][] = [];
-  let current: PreviewFlowBlock[] = [];
-  let used = 0;
+  const marks = node.marks ?? [];
+  const href = marks.find((mark) => mark.type === 'link')?.attrs?.href;
+  const textColor = marks.find((mark) => mark.type === 'textStyle')?.attrs?.color;
+  let content: React.ReactNode =
+    typeof href === 'string' && href !== node.text ? `${node.text ?? ''} (${href})` : node.text;
 
-  for (const block of blocks) {
-    // Ogni nuovo Giorno e la sezione Note iniziano sempre su pagina nuova.
-    const forceNewPage =
-      (block.kind === 'day-title' && !block.continued) || block.kind === 'notes-title';
-
-    if (forceNewPage && current.length > 0) {
-      pages.push(current);
-      current = [];
-      used = 0;
-    }
-
-    const h = estimatePreviewBlockHeight(block, opts);
-    if (current.length > 0 && used + h > maxBodyPx) {
-      pages.push(current);
-      current = [];
-      used = 0;
-    }
-    // Blocco più alto della pagina: comunque una pagina dedicata (niente scroll interno).
-    if (h > maxBodyPx && current.length === 0) {
-      pages.push([block]);
-      continue;
-    }
-    current.push(block);
-    used += h;
+  if (marks.some((mark) => mark.type === 'bold'))
+    content = <strong key={`${key}-b`}>{content}</strong>;
+  if (marks.some((mark) => mark.type === 'italic')) content = <em key={`${key}-i`}>{content}</em>;
+  if (marks.some((mark) => mark.type === 'strike')) content = <s key={`${key}-s`}>{content}</s>;
+  if (marks.some((mark) => mark.type === 'underline')) content = <u key={`${key}-u`}>{content}</u>;
+  if (typeof textColor === 'string') {
+    content = (
+      <span key={`${key}-c`} style={{ color: textColor }}>
+        {content}
+      </span>
+    );
   }
-  if (current.length > 0) pages.push(current);
-  return pages;
-};
+
+  return <span key={key}>{content}</span>;
+}
+
+function renderNoteBlock(node: DiaryNotesNode, key: string): React.ReactNode {
+  if (node.type === 'heading') {
+    const children = node.content ?? [];
+    return (
+      <h3 key={key} className="mt-4 mb-2 text-base font-bold text-slate-900">
+        {children.map((child, index) =>
+          renderNoteInline(child, diaryNotesNodeKey(child, children, index)),
+        )}
+      </h3>
+    );
+  }
+
+  if (node.type === 'paragraph') {
+    const children = node.content ?? [];
+    return (
+      <p key={key} className="mb-2 text-sm leading-relaxed text-slate-700">
+        {children.map((child, index) =>
+          renderNoteInline(child, diaryNotesNodeKey(child, children, index)),
+        )}
+      </p>
+    );
+  }
+
+  if (node.type === 'bulletList' || node.type === 'orderedList') {
+    const ListTag = node.type === 'orderedList' ? 'ol' : 'ul';
+    const items = node.content ?? [];
+    return (
+      <ListTag
+        key={key}
+        className={`mb-3 pl-5 text-sm text-slate-700 ${node.type === 'orderedList' ? 'list-decimal' : 'list-disc'}`}
+      >
+        {items.map((item, index) => {
+          const itemChildren = item.content ?? [];
+          return (
+            <li key={diaryNotesNodeKey(item, items, index)} className="mb-1">
+              {itemChildren.map((child, childIndex) =>
+                renderNoteBlock(child, diaryNotesNodeKey(child, itemChildren, childIndex)),
+              )}
+            </li>
+          );
+        })}
+      </ListTag>
+    );
+  }
+
+  if (node.type === 'taskList') {
+    const items = node.content ?? [];
+    return (
+      <div key={key} className="mb-3 space-y-1">
+        {items.map((item, index) => {
+          const itemChildren = item.content ?? [];
+          return (
+            <div
+              key={diaryNotesNodeKey(item, items, index)}
+              className="flex gap-2 text-sm text-slate-700"
+            >
+              <span className="font-mono">{item.attrs?.checked === true ? '[x]' : '[ ]'}</span>
+              <div>
+                {itemChildren.map((child, childIndex) =>
+                  renderNoteBlock(child, diaryNotesNodeKey(child, itemChildren, childIndex)),
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
+  const children = node.content ?? [];
+  if (children.length === 0) return null;
+  return (
+    <Fragment key={key}>
+      {children.map((child, index) =>
+        renderNoteBlock(child, diaryNotesNodeKey(child, children, index)),
+      )}
+    </Fragment>
+  );
+}
+
+function renderTravelNotesTabInline(title: string, nodes: DiaryNotesNode[]) {
+  return (
+    <section className="mb-4 border-b border-slate-100 pb-3 last:mb-0 last:border-0 last:pb-0">
+      <h3 className="mb-2 text-base font-bold text-slate-900">{title}</h3>
+      {nodes.length > 0 ? (
+        nodes.map((node, index) => renderNoteBlock(node, diaryNotesNodeKey(node, nodes, index)))
+      ) : (
+        <p className="text-sm text-slate-400 italic">Nessun contenuto.</p>
+      )}
+    </section>
+  );
+}
+
+const PreviewA4Sheet = ({
+  children,
+  pageNumber,
+  totalPages,
+  measure,
+}: {
+  children: React.ReactNode;
+  pageNumber: number;
+  totalPages: number;
+  measure: PreviewMeasure;
+}) => (
+  <div className="mx-auto w-full" style={{ width: measure.pageWidth }}>
+    <div
+      className="flex flex-col overflow-hidden bg-white text-slate-800 shadow-2xl"
+      style={{
+        width: measure.pageWidth,
+        height: measure.pageHeight,
+        padding: measure.pagePad,
+      }}
+    >
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{children}</div>
+      {/* Footer editoriale: allineato al PDF (separatore + Pagina X di Y) */}
+      <footer
+        className="flex shrink-0 flex-col items-center justify-end"
+        style={{ height: measure.footer }}
+      >
+        <div className="mb-2 w-full border-t border-slate-200" />
+        <span className="text-[10px] tracking-wide text-slate-400">
+          Pagina {pageNumber} di {totalPages}
+        </span>
+      </footer>
+    </div>
+  </div>
+);
 
 export const ExportModal = ({ isOpen, onClose }: ExportModalProps) => {
   const { itinerary } = useItinerary();
@@ -244,23 +309,73 @@ export const ExportModal = ({ isOpen, onClose }: ExportModalProps) => {
   const [progress, setProgress] = useState(0);
   const [preparedDoc, setPreparedDoc] = useState<PreparedItinerary | null>(null);
   const [genError, setGenError] = useState<string | null>(null);
+  const [failurePhase, setFailurePhase] = useState<'prepare' | 'pdf' | 'docx' | null>(null);
+  const [previewScroller, setPreviewScroller] = useState<HTMLDivElement | null>(null);
+  const [previewAvailableWidth, setPreviewAvailableWidth] = useState(PREVIEW_A4_WIDTH_PX);
+  const measure = useMemo(() => previewMeasure(previewAvailableWidth), [previewAvailableWidth]);
 
-  const [cityNamesMap, setCityNamesMap] = useState<Record<string, string>>({});
+  useLayoutEffect(() => {
+    if (!previewScroller) return;
+    const update = () => {
+      const styles = getComputedStyle(previewScroller);
+      const padX =
+        (Number.parseFloat(styles.paddingLeft) || 0) +
+        (Number.parseFloat(styles.paddingRight) || 0);
+      const available = previewScroller.clientWidth - padX;
+      setPreviewAvailableWidth((current) => {
+        const next = previewContentWidth(available, current);
+        return current === next ? current : next;
+      });
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(previewScroller);
+    return () => observer.disconnect();
+  }, [previewScroller]);
 
   const filterSectionLabel10Style = useDynamicStyles('filter_section_title', true);
 
-  // RESET & INIT — esclusivamente all’apertura del modale (`isOpen` → true).
-  // Invariante: `itinerary.diaryNotes` è letto qui per il default di `travelNotes`,
-  // ma NON va nelle dipendenze dell’effect. Se le diaryNotes cambiano mentre il
-  // modale è già aperto (autosave / undo / sync), le opzioni scelte dall’utente
-  // non devono essere resettate.
-  useEffect(() => {
-    if (!isOpen) return;
+  const prepareRequest = useRef(0);
+  const generationRequest = useRef(0);
+  const itineraryRef = useRef(itinerary);
+  itineraryRef.current = itinerary;
+  // Aggiornati nel render: valgono già nell'intervallo prima della cleanup di `isOpen`.
+  const modalOpen = useRef(isOpen);
+  const exportSession = useRef(0);
+  const exportWasOpen = useRef(isOpen);
+  if (exportWasOpen.current && !isOpen) exportSession.current += 1;
+  exportWasOpen.current = isOpen;
+  modalOpen.current = isOpen;
+  const startPdfPreparationRef = useRef<(forceFullImages: boolean) => Promise<void>>(
+    async () => {},
+  );
+  const trackedItineraryId = useRef<string | null | undefined>(undefined);
+  const trackedRevision = useRef<string | undefined>(undefined);
+  const preparedRevision = useRef<string | null>(null);
+  const preparationRevision = useMemo(() => exportPreparationRevision(itinerary), [itinerary]);
 
+  // RESET & INIT — esclusivamente all’apertura del modale (`isOpen` → true).
+  // Le Note di Viaggio lette qui servono solo al default di `travelNotes`.
+  // Un aggiornamento delle note, o una nuova identità di `startPdfPreparation`, non riapre l’effect.
+  // La cleanup invalida una preparazione ancora in corso alla chiusura o allo smontaggio.
+  useEffect(() => {
+    if (!isOpen) {
+      trackedItineraryId.current = undefined;
+      trackedRevision.current = undefined;
+      preparedRevision.current = null;
+      return;
+    }
+
+    const notesAtOpen = itineraryRef.current.diaryNotes;
+    trackedItineraryId.current = itineraryRef.current.id;
+    trackedRevision.current = exportPreparationRevision(itineraryRef.current);
+    preparedRevision.current = null;
     setFormat('pdf');
     setIsPreparing(false);
+    setIsGeneratingPdf(false);
     setPreparedDoc(null);
-    setCityNamesMap({});
+    setGenError(null);
+    setFailurePhase(null);
     setOptions({
       coverIllustrated: true,
       photos: true,
@@ -269,25 +384,67 @@ export const ExportModal = ({ isOpen, onClose }: ExportModalProps) => {
       details: true,
       notes: true,
       resources: true,
-      travelNotes: diaryNotesHasMeaningfulContent(itinerary.diaryNotes),
+      travelNotes: diaryNotesHasMeaningfulContent(notesAtOpen),
     });
-    // Architettura Export — Source of Truth immagini (invariante):
-    // - prepareItineraryForPdf gira UNA sola volta all’apertura (forceFullImages=true);
-    // - i toggle UI (Foto Luoghi, Copertina, ecc.) filtrano SOLO il rendering, mai una nuova prepare;
-    // - PDF (TravelDocument), DOCX (exportGenerators) e Preview HTML (ExportModal) leggono lo stesso preparedDoc.
-    startPdfPreparation(true);
+    void startPdfPreparationRef.current(true);
+    return () => {
+      prepareRequest.current += 1;
+    };
   }, [isOpen]);
 
-  // UPDATE MAPPA NOMI CITTÃ€
+  // Stesso diario con tappe, immagini o distanze cambiate: nuova preparazione,
+  // senza azzerare le opzioni. Nome, date, note di viaggio e un autosave che tocca
+  // solo `updatedAt` non rientrano nella revisione e non rifanno le immagini.
   useEffect(() => {
-    if (preparedDoc && preparedDoc.citiesInfo) {
-      const newMap: Record<string, string> = {};
-      preparedDoc.citiesInfo.forEach((c: CityVisualInfo) => {
-        newMap[c.id] = c.name;
-      });
-      setCityNamesMap(newMap);
+    if (!isOpen || trackedItineraryId.current === undefined) return;
+    if (
+      trackedItineraryId.current === itinerary.id &&
+      trackedRevision.current === preparationRevision
+    ) {
+      return;
     }
-  }, [preparedDoc]);
+    trackedItineraryId.current = itinerary.id;
+    trackedRevision.current = preparationRevision;
+    preparedRevision.current = null;
+    setPreparedDoc(null);
+    setGenError(null);
+    setFailurePhase(null);
+    setProgress(0);
+    void startPdfPreparationRef.current(true);
+  }, [isOpen, itinerary.id, preparationRevision]);
+
+  // Immagini dalla preparazione della revisione corrente; note, nome e date dall'itinerario vivo.
+  // Una preparazione di un'altra revisione non viene esportata.
+  const exportItinerary = useMemo(() => {
+    if (!preparedDoc || preparedDoc.id !== itinerary.id) return null;
+    if (preparedRevision.current !== preparationRevision) return null;
+    return {
+      ...preparedDoc,
+      name: itinerary.name,
+      startDate: itinerary.startDate,
+      endDate: itinerary.endDate,
+      diaryNotes: itinerary.diaryNotes ?? null,
+      citiesInfo: preparedDoc.citiesInfo.map((city) =>
+        city.heroImageBase64 && !isCoverImage(city.heroImageBase64)
+          ? { ...city, heroImageBase64: undefined }
+          : city,
+      ),
+    };
+  }, [
+    preparedDoc,
+    itinerary.id,
+    itinerary.name,
+    itinerary.startDate,
+    itinerary.endDate,
+    itinerary.diaryNotes,
+    preparationRevision,
+  ]);
+
+  const cityNamesMap = useMemo(() => {
+    const names: Record<string, string> = {};
+    for (const city of exportItinerary?.citiesInfo ?? []) names[city.id] = city.name;
+    return names;
+  }, [exportItinerary]);
 
   const preparedItemsPartition = useMemo(() => {
     const empty = {
@@ -295,13 +452,13 @@ export const ExportModal = ({ isOpen, onClose }: ExportModalProps) => {
       resourceItems: [] as PreparedItineraryItem[],
       dayItemsMap: new Map<number, PreparedItineraryItem[]>(),
     };
-    if (!preparedDoc) return empty;
+    if (!exportItinerary) return empty;
 
     const timelineItems: PreparedItineraryItem[] = [];
     const resourceItems: PreparedItineraryItem[] = [];
     const dayItemsMap = new Map<number, PreparedItineraryItem[]>();
 
-    for (const item of preparedDoc.items) {
+    for (const item of exportItinerary.items) {
       if (item.isResource) {
         resourceItems.push(item);
         continue;
@@ -313,25 +470,44 @@ export const ExportModal = ({ isOpen, onClose }: ExportModalProps) => {
     }
 
     return { timelineItems, resourceItems, dayItemsMap };
-  }, [preparedDoc]);
+  }, [exportItinerary]);
 
   const toggleOption = (key: keyof typeof options) => {
     setOptions((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
   const startPdfPreparation = async (forceFullImages: boolean) => {
+    const request = ++prepareRequest.current;
+    const source = itinerary;
+    const sourceRevision = exportPreparationRevision(source);
+    const session = exportSession.current;
+    const acceptPrepared = () =>
+      exportPreparedResultIsCurrent({
+        request,
+        activeRequest: prepareRequest.current,
+        sourceRevision,
+        currentRevision: exportPreparationRevision(itineraryRef.current),
+        modalOpen: modalOpen.current,
+        session,
+        activeSession: exportSession.current,
+      });
     setIsPreparing(true);
     setGenError(null);
+    setFailurePhase(null);
     setProgress(10);
     try {
       const prepared = await prepareItineraryForPdf(
-        itinerary,
+        source,
         {
           includePhotos: forceFullImages,
           includeQr: true, // Generiamo sempre i QR all'inizio, poi li nascondiamo via UI
         },
-        (pct) => setProgress(pct),
+        (pct) => {
+          if (acceptPrepared()) setProgress(pct);
+        },
       );
+      if (!acceptPrepared()) return;
+      preparedRevision.current = sourceRevision;
       setPreparedDoc(prepared);
       logPdfImagePipeline({
         stage: 'exportModal:prepared',
@@ -349,207 +525,192 @@ export const ExportModal = ({ isOpen, onClose }: ExportModalProps) => {
         },
       });
     } catch (e: unknown) {
+      if (!acceptPrepared()) return;
       console.error('PDF Prep Error', e);
+      setFailurePhase('prepare');
       setGenError(`Errore dati: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
-      setIsPreparing(false);
+      if (acceptPrepared()) setIsPreparing(false);
+    }
+  };
+  startPdfPreparationRef.current = startPdfPreparation;
+
+  // Helper costruzione nome file
+  const buildFilename = (ext: 'pdf' | 'txt') =>
+    buildExportFilename(ext, itinerary.name, Object.values(cityNamesMap));
+
+  const runPdfDownload = async () => {
+    const ready = exportItinerary;
+    if (!ready || isPreparing || isGeneratingPdf) return;
+    const request = prepareRequest.current;
+    const sourceId = itinerary.id;
+    const sourceRevision = preparationRevision;
+    const session = exportSession.current;
+    const token = ++generationRequest.current;
+    const currentDownload = () =>
+      exportDownloadIsCurrent({
+        prepareRequest: request,
+        activePrepareRequest: prepareRequest.current,
+        generationToken: token,
+        activeGenerationToken: generationRequest.current,
+        sourceId,
+        currentId: itineraryRef.current.id,
+        sourceRevision,
+        currentRevision: exportPreparationRevision(itineraryRef.current),
+        modalOpen: modalOpen.current,
+        session,
+        activeSession: exportSession.current,
+      });
+    setIsGeneratingPdf(true);
+    setGenError(null);
+    setFailurePhase(null);
+    try {
+      await ensureNodePdfPolyfills();
+      const [{ pdf }, { TravelDocument }] = await Promise.all([
+        import('@react-pdf/renderer'),
+        import('../pdf/TravelDocument'),
+      ]);
+      if (!currentDownload()) return;
+
+      const timelineItems = preparedItemsPartition.timelineItems;
+      for (const item of timelineItems) {
+        const snapshotImageUrl = item.poi?.imageUrl?.trim() || '';
+        if (!snapshotImageUrl && !item.processedImage) continue;
+
+        logPdfImagePipeline({
+          stage: 'exportModal:pdf-handoff',
+          itemId: item.id,
+          poiName: item.poi?.name,
+          imageUrl: snapshotImageUrl || undefined,
+          optionsPhotos: options.photos,
+          hasImageUrl: Boolean(snapshotImageUrl),
+          ...summarizeProcessedImage(item.processedImage),
+          extra: {
+            processedImagePresentInPreparedDoc: Boolean(item.processedImage),
+            snapshotImageUrl: snapshotImageUrl || undefined,
+            renderConditionMet: Boolean(options.photos && item.processedImage),
+          },
+        });
+      }
+
+      logPdfImagePipeline({
+        stage: 'exportModal:pdf-generate-start',
+        optionsPhotos: options.photos,
+        extra: {
+          timelineItems: timelineItems.length,
+          handoffWithProcessedImage: timelineItems.filter((item) => item.processedImage).length,
+        },
+      });
+
+      const blob = await runWithPdfPipelineWarningCapture(() =>
+        pdf(
+          <TravelDocument itinerary={ready} logoBase64={logoBase64 || ''} options={options} />,
+        ).toBlob(),
+      );
+      if (!currentDownload()) return;
+      FileSaver.saveAs(blob, buildFilename('pdf'));
+    } catch (e: unknown) {
+      if (!currentDownload()) return;
+      console.error('PDF GENERATION ERROR:', e);
+      setFailurePhase('pdf');
+      setGenError('Errore salvataggio PDF.');
+    } finally {
+      if (
+        exportGenerationStillCurrent({
+          generationToken: token,
+          activeGenerationToken: generationRequest.current,
+          modalOpen: modalOpen.current,
+          session,
+          activeSession: exportSession.current,
+        })
+      ) {
+        setIsGeneratingPdf(false);
+      }
     }
   };
 
-  // Helper costruzione nome file
-  const buildFilename = (ext: string) => {
-    const uniqueCityNames = Object.values(cityNamesMap);
-    let namePart = itinerary.name || 'Viaggio';
-
-    if (uniqueCityNames.length > 0) {
-      namePart = `Viaggio-${uniqueCityNames.join('_')}`;
+  const runDocxDownload = async () => {
+    const ready = exportItinerary;
+    if (!ready || isPreparing || isGeneratingPdf) return;
+    const request = prepareRequest.current;
+    const sourceId = itinerary.id;
+    const sourceRevision = preparationRevision;
+    const session = exportSession.current;
+    const token = ++generationRequest.current;
+    const currentDownload = () =>
+      exportDownloadIsCurrent({
+        prepareRequest: request,
+        activePrepareRequest: prepareRequest.current,
+        generationToken: token,
+        activeGenerationToken: generationRequest.current,
+        sourceId,
+        currentId: itineraryRef.current.id,
+        sourceRevision,
+        currentRevision: exportPreparationRevision(itineraryRef.current),
+        modalOpen: modalOpen.current,
+        session,
+        activeSession: exportSession.current,
+      });
+    setIsGeneratingPdf(true);
+    setGenError(null);
+    setFailurePhase(null);
+    try {
+      await ensureNodePdfPolyfills();
+      if (!currentDownload()) return;
+      await generateWordDocument(ready, options, logoBase64, cityNamesMap, () => currentDownload());
+    } catch (e: unknown) {
+      if (!currentDownload()) return;
+      console.error(e);
+      setFailurePhase('docx');
+      setGenError('Errore salvataggio Word. Riprova senza immagini.');
+    } finally {
+      if (
+        exportGenerationStillCurrent({
+          generationToken: token,
+          activeGenerationToken: generationRequest.current,
+          modalOpen: modalOpen.current,
+          session,
+          activeSession: exportSession.current,
+        })
+      ) {
+        setIsGeneratingPdf(false);
+      }
     }
+  };
 
-    // Pulisci caratteri illegali
-    namePart = namePart.replace(/[\\/:*?"<>|]/g, '');
-    return `TD-${namePart}.${ext}`;
+  const retryFailedExport = () => {
+    if (isPreparing || isGeneratingPdf) return;
+    if (failurePhase === 'pdf' && exportItinerary) {
+      void runPdfDownload();
+      return;
+    }
+    if (failurePhase === 'docx' && exportItinerary) {
+      void runDocxDownload();
+      return;
+    }
+    void startPdfPreparation(true);
   };
 
   const handleDownload = async () => {
+    if (isPreparing || isGeneratingPdf) return;
     if (format === 'pdf') {
-      if (!preparedDoc) return;
-      setIsGeneratingPdf(true);
-      try {
-        await ensureNodePdfPolyfills();
-        const [{ pdf }, { TravelDocument }] = await Promise.all([
-          import('@react-pdf/renderer'),
-          import('../pdf/TravelDocument'),
-        ]);
-
-        const timelineItems = preparedItemsPartition.timelineItems;
-        for (const item of timelineItems) {
-          const snapshotImageUrl = item.poi?.imageUrl?.trim() || '';
-          if (!snapshotImageUrl && !item.processedImage) continue;
-
-          logPdfImagePipeline({
-            stage: 'exportModal:pdf-handoff',
-            itemId: item.id,
-            poiName: item.poi?.name,
-            imageUrl: snapshotImageUrl || undefined,
-            optionsPhotos: options.photos,
-            hasImageUrl: Boolean(snapshotImageUrl),
-            ...summarizeProcessedImage(item.processedImage),
-            extra: {
-              processedImagePresentInPreparedDoc: Boolean(item.processedImage),
-              snapshotImageUrl: snapshotImageUrl || undefined,
-              renderConditionMet: Boolean(options.photos && item.processedImage),
-            },
-          });
-        }
-
-        logPdfImagePipeline({
-          stage: 'exportModal:pdf-generate-start',
-          optionsPhotos: options.photos,
-          extra: {
-            timelineItems: timelineItems.length,
-            handoffWithProcessedImage: timelineItems.filter((item) => item.processedImage).length,
-          },
-        });
-
-        const blob = await runWithPdfPipelineWarningCapture(() =>
-          pdf(
-            <TravelDocument
-              itinerary={preparedDoc}
-              logoBase64={logoBase64 || ''}
-              options={options}
-            />,
-          ).toBlob(),
-        );
-        FileSaver.saveAs(blob, buildFilename('pdf'));
-      } catch (e: unknown) {
-        console.error('PDF GENERATION ERROR:', e);
-        setGenError('Errore salvataggio PDF.');
-      } finally {
-        setIsGeneratingPdf(false);
-      }
+      await runPdfDownload();
     } else if (format === 'docx') {
-      if (!preparedDoc) {
+      if (!exportItinerary) {
         await startPdfPreparation(true);
         return;
       }
-      setIsGeneratingPdf(true);
-      try {
-        await ensureNodePdfPolyfills();
-        // Passa logoBase64 e cityMap
-        await generateWordDocument(preparedDoc, options, logoBase64, cityNamesMap);
-      } catch (e: unknown) {
-        console.error(e);
-        setGenError('Errore salvataggio Word. Riprova senza immagini.');
-      } finally {
-        setIsGeneratingPdf(false);
-      }
+      await runDocxDownload();
     } else {
-      // Passa itinerary e cityMap
       const textContent = generateTextFile(itinerary, cityNamesMap, true);
       const blob = new Blob([textContent], { type: 'text/plain;charset=utf-8' });
       FileSaver.saveAs(blob, buildFilename('txt'));
     }
   };
 
-  const renderNoteInline = (node: DiaryNotesNode, key: string): React.ReactNode => {
-    if (node.type !== 'text') {
-      return (
-        node.content?.map((child, index) => renderNoteInline(child, `${key}-${index}`)) ?? null
-      );
-    }
-
-    const marks = node.marks ?? [];
-    const href = marks.find((mark) => mark.type === 'link')?.attrs?.href;
-    const textColor = marks.find((mark) => mark.type === 'textStyle')?.attrs?.color;
-    let content: React.ReactNode =
-      typeof href === 'string' && href !== node.text ? `${node.text ?? ''} (${href})` : node.text;
-
-    if (marks.some((mark) => mark.type === 'bold'))
-      content = <strong key={`${key}-b`}>{content}</strong>;
-    if (marks.some((mark) => mark.type === 'italic')) content = <em key={`${key}-i`}>{content}</em>;
-    if (marks.some((mark) => mark.type === 'strike')) content = <s key={`${key}-s`}>{content}</s>;
-    if (marks.some((mark) => mark.type === 'underline'))
-      content = <u key={`${key}-u`}>{content}</u>;
-    if (typeof textColor === 'string') {
-      content = (
-        <span key={`${key}-c`} style={{ color: textColor }}>
-          {content}
-        </span>
-      );
-    }
-
-    return <span key={key}>{content}</span>;
-  };
-
-  const renderNoteBlock = (node: DiaryNotesNode, key: string): React.ReactNode => {
-    if (node.type === 'heading') {
-      return (
-        <h3 key={key} className="text-base font-bold text-slate-900 mt-4 mb-2">
-          {node.content?.map((child, index) => renderNoteInline(child, `${key}-${index}`))}
-        </h3>
-      );
-    }
-
-    if (node.type === 'paragraph') {
-      return (
-        <p key={key} className="text-sm text-slate-700 leading-relaxed mb-2">
-          {node.content?.map((child, index) => renderNoteInline(child, `${key}-${index}`))}
-        </p>
-      );
-    }
-
-    if (node.type === 'bulletList' || node.type === 'orderedList') {
-      const ListTag = node.type === 'orderedList' ? 'ol' : 'ul';
-      return (
-        <ListTag
-          key={key}
-          className={`text-sm text-slate-700 mb-3 pl-5 ${node.type === 'orderedList' ? 'list-decimal' : 'list-disc'}`}
-        >
-          {node.content?.map((item, index) => (
-            <li key={`${key}-${index}`} className="mb-1">
-              {item.content?.map((child, childIndex) =>
-                renderNoteBlock(child, `${key}-${index}-${childIndex}`),
-              )}
-            </li>
-          ))}
-        </ListTag>
-      );
-    }
-
-    if (node.type === 'taskList') {
-      return (
-        <div key={key} className="space-y-1 mb-3">
-          {node.content?.map((item, index) => (
-            <div key={`${key}-${index}`} className="flex gap-2 text-sm text-slate-700">
-              <span className="font-mono">{item.attrs?.checked === true ? '[x]' : '[ ]'}</span>
-              <div>
-                {item.content?.map((child, childIndex) =>
-                  renderNoteBlock(child, `${key}-${index}-${childIndex}`),
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
-      );
-    }
-
-    return node.content?.map((child, index) => renderNoteBlock(child, `${key}-${index}`)) ?? null;
-  };
-
-  const renderTravelNotesTabInline = (title: string, nodes: DiaryNotesNode[]) => (
-    <section className="mb-4 border-b border-slate-100 pb-3 last:mb-0 last:border-0 last:pb-0">
-      <h3 className="mb-2 text-base font-bold text-slate-900">{title}</h3>
-      {nodes.length > 0 ? (
-        nodes.map((node, nodeIndex) => renderNoteBlock(node, `note-flow-${title}-${nodeIndex}`))
-      ) : (
-        <p className="text-sm italic text-slate-400">Nessun contenuto.</p>
-      )}
-    </section>
-  );
-
   const renderPreviewPageHeader = useCallback(
     () => (
-      <div className="mb-0 flex shrink-0 flex-col" style={{ minHeight: PREVIEW_SHEET_HEADER_PX }}>
+      <div className="mb-0 flex shrink-0 flex-col" style={{ minHeight: measure.header }}>
         <div className="flex items-center justify-between">
           {logoBase64 ? (
             <img
@@ -567,21 +728,21 @@ export const ExportModal = ({ isOpen, onClose }: ExportModalProps) => {
               </span>
             </h1>
           )}
-          <span className="text-[10px] text-slate-400">touringdiary-it.com</span>
+          <span className="text-[10px] text-slate-400">{publicSiteHost()}</span>
         </div>
         {/* Linea subito sotto il brand (allineata al PDF headerRule). */}
         <div className="mt-0.5 w-full border-b border-slate-200" />
       </div>
     ),
-    [logoBase64],
+    [logoBase64, measure.header],
   );
 
   const renderCoverCollagePreview = useCallback(() => {
-    if (!options.coverIllustrated || !preparedDoc) return null;
+    if (!options.coverIllustrated || !exportItinerary) return null;
 
-    const heroImages = preparedDoc.citiesInfo
-      .map((c: CityVisualInfo) => c.heroImageBase64)
-      .filter(Boolean) as string[];
+    const heroImages = exportItinerary.citiesInfo
+      .map((city: CityVisualInfo) => city.heroImageBase64)
+      .filter(isCoverImage);
 
     if (heroImages.length === 0) {
       return (
@@ -615,7 +776,7 @@ export const ExportModal = ({ isOpen, onClose }: ExportModalProps) => {
         ))}
       </div>
     );
-  }, [options.coverIllustrated, preparedDoc]);
+  }, [options.coverIllustrated, exportItinerary]);
 
   const renderTimelineItemPreview = useCallback(
     (item: PreparedItineraryItem) => (
@@ -678,42 +839,8 @@ export const ExportModal = ({ isOpen, onClose }: ExportModalProps) => {
     [options.qrCodes, options.details, options.notes, options.photos],
   );
 
-  const PreviewA4Sheet = ({
-    children,
-    pageNumber,
-    totalPages,
-  }: {
-    children: React.ReactNode;
-    pageNumber: number;
-    totalPages: number;
-  }) => (
-    <div className="mx-auto w-full" style={{ maxWidth: PREVIEW_A4_WIDTH_PX }}>
-      <div
-        className="flex flex-col overflow-hidden bg-white text-slate-800 shadow-2xl"
-        style={{
-          width: PREVIEW_A4_WIDTH_PX,
-          height: PREVIEW_A4_HEIGHT_PX,
-          maxWidth: '100%',
-          padding: PREVIEW_PAGE_PAD_PX,
-        }}
-      >
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{children}</div>
-        {/* Footer editoriale: allineato al PDF (separatore + Pagina X di Y) */}
-        <footer
-          className="flex shrink-0 flex-col items-center justify-end"
-          style={{ height: PREVIEW_SHEET_FOOTER_PX }}
-        >
-          <div className="mb-2 w-full border-t border-slate-200" />
-          <span className="text-[10px] tracking-wide text-slate-400">
-            Pagina {pageNumber} di {totalPages}
-          </span>
-        </footer>
-      </div>
-    </div>
-  );
-
   const previewFlowPages = useMemo(() => {
-    if (!preparedDoc || format === 'txt') return [] as PreviewFlowBlock[][];
+    if (!exportItinerary || format === 'txt') return [] as PreviewFlowBlock[][];
 
     const { resourceItems, dayItemsMap } = preparedItemsPartition;
     const dayIndexes = Array.from(dayItemsMap.keys()).sort((a, b) => a - b);
@@ -735,8 +862,8 @@ export const ExportModal = ({ isOpen, onClose }: ExportModalProps) => {
       });
     }
 
-    if (options.travelNotes && itinerary.diaryNotes) {
-      const notesState = normalizeDiaryNotesState(itinerary.diaryNotes);
+    if (options.travelNotes && exportItinerary.diaryNotes) {
+      const notesState = normalizeDiaryNotesState(exportItinerary.diaryNotes);
       const tabsWithContent = notesState.tabs.filter((tab) =>
         diaryNotesHasMeaningfulContent(tab.document),
       );
@@ -746,6 +873,7 @@ export const ExportModal = ({ isOpen, onClose }: ExportModalProps) => {
         tabsWithContent.forEach((tab) => {
           blocks.push({
             kind: 'notes-tab',
+            tabId: tab.id,
             title: tab.title,
             nodes: tab.document.content,
           });
@@ -753,8 +881,8 @@ export const ExportModal = ({ isOpen, onClose }: ExportModalProps) => {
       }
     }
 
-    return packPreviewBlocksIntoPages(blocks, options, PREVIEW_BODY_MAX_PX);
-  }, [preparedDoc, preparedItemsPartition, format, options, itinerary.diaryNotes]);
+    return packPreviewBlocksIntoPages(blocks, options, measure);
+  }, [exportItinerary, preparedItemsPartition, format, options, measure]);
 
   const renderFlowBlock = useCallback(
     (block: PreviewFlowBlock, key: string) => {
@@ -777,7 +905,7 @@ export const ExportModal = ({ isOpen, onClose }: ExportModalProps) => {
               key={key}
               className="mb-3 border-b-2 border-slate-300 pb-1.5 text-lg font-bold text-slate-800"
             >
-              CONTATTI E RISORSE
+              CONTATTI E RISORSE{block.continued ? ' (continua)' : ''}
             </h2>
           );
         case 'resource-row':
@@ -799,7 +927,7 @@ export const ExportModal = ({ isOpen, onClose }: ExportModalProps) => {
               key={key}
               className="mb-3 border-b-2 border-amber-600 pb-1.5 text-lg font-bold text-amber-600"
             >
-              NOTE DI VIAGGIO
+              NOTE DI VIAGGIO{block.continued ? ' (continua)' : ''}
             </h2>
           );
         case 'notes-tab':
@@ -812,8 +940,6 @@ export const ExportModal = ({ isOpen, onClose }: ExportModalProps) => {
   );
 
   const renderHtmlPreview = () => {
-    if (!preparedDoc) return null;
-
     if (format === 'txt') {
       const textContent = generateTextFile(itinerary, cityNamesMap, true);
       return (
@@ -823,6 +949,8 @@ export const ExportModal = ({ isOpen, onClose }: ExportModalProps) => {
       );
     }
 
+    if (!exportItinerary) return null;
+
     const showCover = Boolean(options.summary || options.coverIllustrated);
     const totalPages = (showCover ? 1 : 0) + previewFlowPages.length;
     const sheets: React.ReactNode[] = [];
@@ -831,7 +959,7 @@ export const ExportModal = ({ isOpen, onClose }: ExportModalProps) => {
     if (showCover) {
       pageNum += 1;
       sheets.push(
-        <PreviewA4Sheet key="cover" pageNumber={pageNum} totalPages={totalPages}>
+        <PreviewA4Sheet key="cover" pageNumber={pageNum} totalPages={totalPages} measure={measure}>
           {renderPreviewPageHeader()}
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             {options.summary && (
@@ -840,7 +968,7 @@ export const ExportModal = ({ isOpen, onClose }: ExportModalProps) => {
                   {itinerary.name || 'IL MIO VIAGGIO'}
                 </h1>
                 <p className="mb-0.5 text-sm italic text-slate-500">
-                  {Object.values(cityNamesMap).join(', ') || preparedDoc.formattedCityList}
+                  {Object.values(cityNamesMap).join(', ') || exportItinerary.formattedCityList}
                 </p>
                 <p className="text-base font-bold text-amber-600">
                   {itinerary.startDate || 'Data inizio'} — {itinerary.endDate || 'Data fine'}
@@ -864,29 +992,35 @@ export const ExportModal = ({ isOpen, onClose }: ExportModalProps) => {
       );
     }
 
-    previewFlowPages.forEach((pageBlocks, idx) => {
+    const seenPageKeys = new Map<string, number>();
+    previewFlowPages.forEach((pageBlocks) => {
       pageNum += 1;
-      let blocksToRender = pageBlocks;
-      const first = pageBlocks[0];
-      if (first?.kind === 'timeline-item') {
-        blocksToRender = [
-          { kind: 'day-title', dayIndex: first.item.dayIndex, continued: true },
-          ...pageBlocks,
-        ];
-      }
+      const blocksToRender = pageBlocks;
+      const signature = JSON.stringify(blocksToRender.map(previewBlockKey));
+      const occurrence = seenPageKeys.get(signature) ?? 0;
+      seenPageKeys.set(signature, occurrence + 1);
+      const pageKey = JSON.stringify([signature, occurrence]);
 
       sheets.push(
-        <PreviewA4Sheet key={`flow-${idx}`} pageNumber={pageNum} totalPages={totalPages}>
+        <PreviewA4Sheet
+          key={pageKey}
+          pageNumber={pageNum}
+          totalPages={totalPages}
+          measure={measure}
+        >
           {renderPreviewPageHeader()}
           <div className="min-h-0 flex-1 overflow-hidden">
-            {blocksToRender.map((block, bi) => renderFlowBlock(block, `p${idx}-b${bi}`))}
+            {blocksToRender.map((block) => renderFlowBlock(block, previewBlockKey(block)))}
           </div>
         </PreviewA4Sheet>,
       );
     });
 
     return (
-      <div className="custom-scrollbar flex h-full w-full flex-col items-center gap-10 overflow-y-auto px-4 py-6">
+      <div
+        ref={setPreviewScroller}
+        className="custom-scrollbar flex h-full w-full flex-col items-center gap-10 overflow-y-auto px-4 py-6"
+      >
         {sheets}
       </div>
     );
@@ -920,12 +1054,18 @@ export const ExportModal = ({ isOpen, onClose }: ExportModalProps) => {
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
         <div className="custom-scrollbar flex w-full flex-col overflow-y-auto border-r border-slate-800 bg-[#0f172a] p-6 md:w-[35%]">
           <div className="mb-6">
-            <label className={`${filterSectionLabel10Style} mb-3 block`}>Formato</label>
-            <div className="grid grid-cols-3 gap-2">
+            <div id="export-format-heading" className={`${filterSectionLabel10Style} mb-3 block`}>
+              Formato
+            </div>
+            <fieldset
+              aria-labelledby="export-format-heading"
+              className="m-0 grid min-w-0 grid-cols-3 gap-2 border-0 p-0"
+            >
               {EXPORT_FORMATS.map((fmt) => (
                 <button
                   key={fmt}
                   type="button"
+                  aria-pressed={format === fmt}
                   onClick={() => setFormat(fmt)}
                   className={`flex flex-col items-center gap-2 rounded-xl border p-3 transition-all ${format === fmt ? 'border-indigo-500 bg-indigo-600 text-white shadow-lg' : 'border-slate-800 bg-slate-950 text-slate-400 hover:border-slate-600'}`}
                 >
@@ -933,12 +1073,17 @@ export const ExportModal = ({ isOpen, onClose }: ExportModalProps) => {
                   <span className="text-[10px] font-bold uppercase">{fmt}</span>
                 </button>
               ))}
-            </div>
+            </fieldset>
           </div>
 
           <div className="mb-auto">
-            <label className={`${filterSectionLabel10Style} mb-3 block`}>Opzioni</label>
-            <div className="space-y-2">
+            <div id="export-options-heading" className={`${filterSectionLabel10Style} mb-3 block`}>
+              Opzioni
+            </div>
+            <fieldset
+              aria-labelledby="export-options-heading"
+              className="m-0 min-w-0 space-y-2 border-0 p-0"
+            >
               <OptionRow
                 label="Copertina illustrata"
                 icon={ImageIcon}
@@ -1004,14 +1149,24 @@ export const ExportModal = ({ isOpen, onClose }: ExportModalProps) => {
                   desc="Note del tab."
                 />
               )}
-            </div>
+            </fieldset>
           </div>
 
           <div className="mt-6 flex flex-col gap-3 border-t border-slate-800 pt-6">
             {genError && (
               <div className="flex w-full items-start gap-2 rounded-xl border border-red-500/50 bg-red-900/30 p-3 text-xs font-medium text-red-400">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>{genError}</span>
+                <div className="flex min-w-0 flex-1 flex-col items-start gap-1">
+                  <span>{genError}</span>
+                  <button
+                    type="button"
+                    onClick={retryFailedExport}
+                    disabled={isPreparing || isGeneratingPdf}
+                    className="text-xs font-bold uppercase text-red-300 disabled:opacity-50"
+                  >
+                    Riprova
+                  </button>
+                </div>
               </div>
             )}
             {isPreparing && (
@@ -1031,7 +1186,7 @@ export const ExportModal = ({ isOpen, onClose }: ExportModalProps) => {
             <button
               type="button"
               onClick={handleDownload}
-              disabled={isPreparing || isGeneratingPdf || (format !== 'txt' && !preparedDoc)}
+              disabled={isPreparing || isGeneratingPdf || (format !== 'txt' && !exportItinerary)}
               className="flex w-full items-center justify-center gap-3 rounded-xl bg-emerald-600 px-4 py-4 text-sm font-black uppercase tracking-widest text-white shadow-lg transition-all hover:bg-emerald-500 active:scale-95 disabled:opacity-50"
             >
               {isGeneratingPdf || isPreparing ? (

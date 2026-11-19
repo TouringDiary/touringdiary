@@ -1,7 +1,46 @@
 import { Document, Image, Link, Page, StyleSheet, Text, View } from '@react-pdf/renderer';
+import { publicSiteHost, publicSiteUrl } from '@/config/publicSite';
 import { formatRoadbookDuration, type RoadbookSummary } from '@/domain/diary/roadbookSummary';
-import type { Itinerary, RoadbookDay } from '../../types/index';
+import type { Itinerary, RoadbookDay, RoadbookSegment } from '../../types/index';
 import { COLORS } from './PdfStyles';
+
+function roadbookDayKey(day: RoadbookDay, days: readonly RoadbookDay[]): string {
+  let occurrence = 0;
+  for (const candidate of days) {
+    if (candidate === day) break;
+    if (candidate.dayIndex === day.dayIndex) occurrence += 1;
+  }
+  return occurrence === 0 ? `day-${day.dayIndex}` : `day-${day.dayIndex}#${occurrence}`;
+}
+
+function roadbookSegmentSignature(segment: RoadbookSegment): string {
+  return JSON.stringify([
+    segment.from,
+    segment.fromAddress ?? null,
+    segment.to,
+    segment.toAddress ?? null,
+    segment.transportMode,
+    segment.duration,
+    segment.instructions,
+    segment.tips ?? null,
+    segment.transportCost ?? null,
+    segment.foodCost ?? null,
+    segment.ticketCost ?? null,
+  ]);
+}
+
+function roadbookSegmentKey(
+  segment: RoadbookSegment,
+  segments: readonly RoadbookSegment[],
+): string {
+  const signature = roadbookSegmentSignature(segment);
+  let occurrence = 0;
+  for (const candidate of segments) {
+    if (candidate === segment) break;
+    if (roadbookSegmentSignature(candidate) === signature) occurrence += 1;
+  }
+  return JSON.stringify([signature, occurrence]);
+}
 
 // Stili specifici per il Roadbook
 const styles = StyleSheet.create({
@@ -269,8 +308,8 @@ const Header = ({ logo }: { logo?: string }) => (
         TOURING DIARY
       </Text>
     )}
-    <Link src="https://touringdiary-it.com/" style={styles.headerLink}>
-      touringdiary-it.com
+    <Link src={publicSiteUrl('/')} style={styles.headerLink}>
+      {publicSiteHost()}
     </Link>
   </View>
 );
@@ -321,13 +360,13 @@ export const RoadbookDocument = ({
         </View>
 
         {/* GIORNI E SEGMENTI */}
-        {roadbook.map((day, dIdx) => {
+        {roadbook.map((day) => {
           const dayItems = itinerary.items
             .filter((i) => i.dayIndex === day.dayIndex)
             .sort((a, b) => a.timeSlotStr.localeCompare(b.timeSlotStr));
 
           return (
-            <View key={dIdx} wrap={false}>
+            <View key={roadbookDayKey(day, roadbook)} wrap={false}>
               <View style={styles.dayHeader}>
                 <View style={styles.dayBadge}>
                   <Text style={styles.dayBadgeText}>{day.dayIndex + 1}</Text>
@@ -340,7 +379,11 @@ export const RoadbookDocument = ({
                 const endTime = dayItems[sIdx + 1]?.timeSlotStr || '--:--';
 
                 return (
-                  <View key={sIdx} style={styles.segmentBox} wrap={false}>
+                  <View
+                    key={roadbookSegmentKey(segment, day.segments)}
+                    style={styles.segmentBox}
+                    wrap={false}
+                  >
                     <View style={styles.segmentHeader}>
                       <View style={styles.locationBox}>
                         <Text style={styles.locationName}>{cleanLocationName(segment.from)}</Text>

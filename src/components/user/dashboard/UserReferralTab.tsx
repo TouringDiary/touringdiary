@@ -17,6 +17,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { publicSiteOrigin } from '@/config/publicSite';
 import { DESKTOP_MIN_QUERY } from '@/constants/breakpoints';
 import { PLATFORM_FEATURE_FLAG_KEYS } from '@/constants/platformFeatureFlags';
 import { useFeatureFlag } from '@/context/PlatformControlContext';
@@ -108,7 +109,7 @@ export const UserReferralTab = ({ user, onUpdateUser, onSwitchToOverview }: Prop
     if (typeof window !== 'undefined') {
       let baseUrl = window.location.origin;
       if (baseUrl.startsWith('blob:') || baseUrl === 'null') {
-        baseUrl = 'https://touringdiary-it.com';
+        baseUrl = publicSiteOrigin();
       }
       setReferralLink(user.referralCode ? `${baseUrl}?ref=${user.referralCode}` : '');
     }
