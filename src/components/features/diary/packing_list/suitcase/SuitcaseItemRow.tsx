@@ -242,13 +242,13 @@ export const SuitcaseItemRow: React.FC<SuitcaseItemRowProps> = ({
         )}
 
         {/* NOME CENTRATO: occupa lo spazio centrale disponibile tra checkbox/fascia sinistra e controlli destri */}
-        <div className="flex-1 min-w-0 flex items-center justify-center">
+        <div className="flex-1 min-w-0 flex items-center justify-start">
           <span
             className={`min-w-0 max-w-full text-base font-medium transition-colors flex items-center justify-center ${
               item.is_checked ? 'text-slate-400' : 'text-slate-200'
             }`}
           >
-            <span className="truncate text-center">{item.name}</span>
+            <span className="truncate text-left">{item.name}</span>
           </span>
         </div>
 
@@ -285,17 +285,6 @@ export const SuitcaseItemRow: React.FC<SuitcaseItemRowProps> = ({
             />
           </a>
         )}
-
-        {!readOnly &&
-          item.is_ai_suggestion &&
-          moveTargets &&
-          moveTargets.length > 0 &&
-          onMoveToCategory && (
-            <div className="pointer-events-auto">
-              <MoveItemCategoryPopover targets={moveTargets} onSelect={onMoveToCategory} />
-            </div>
-          )}
-
         {!readOnly &&
           (item.is_ai_suggestion ? (
             <div className="flex items-center gap-0.5 md:gap-1.5 px-0.5 md:px-1 shrink-0">

@@ -161,7 +161,7 @@ export const CategorySection: React.FC<CategorySectionProps> = ({
         </div>
       </div>
 
-      <div className="p-5">
+      <div className="p-3 md:p-5">
         <CategoryItemsGrid
           category={{ id: category.id, name: category.name }}
           items={items}
