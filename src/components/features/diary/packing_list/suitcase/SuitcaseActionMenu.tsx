@@ -131,15 +131,19 @@ export const SuitcaseActionMenu: React.FC<SuitcaseActionMenuProps> = ({
         aria-expanded={open}
         aria-label="Azione"
         title="Azione"
-        className={`p-2 md:p-2.5 rounded-xl border transition-all shadow-lg ${
-          open
-            ? 'bg-indigo-500/15 border-indigo-500/40 text-indigo-300'
-            : isBlacklistFlashing
-              ? 'bg-amber-500/20 border-amber-400/50 text-amber-300 animate-pulse ring-2 ring-amber-300/60 motion-reduce:animate-none'
-              : 'bg-slate-800/50 border-white/10 text-slate-300 hover:bg-white/10 hover:text-white hover:border-white/15'
-        } ${className}`}
+        className={`group inline-flex items-center justify-center min-w-[44px] min-h-[44px] w-11 h-11 shrink-0 rounded-xl touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/70 ${className}`}
       >
-        <MoreVertical className="w-4 h-4 md:w-5 md:h-5" />
+        <span
+          className={`inline-flex items-center justify-center w-8 h-8 rounded-lg border transition-all shadow-md ${
+            open
+              ? 'bg-indigo-500/15 border-indigo-500/40 text-indigo-300'
+              : isBlacklistFlashing
+                ? 'bg-amber-500/20 border-amber-400/50 text-amber-300 animate-pulse ring-2 ring-amber-300/60 motion-reduce:animate-none'
+                : 'bg-slate-800/50 border-white/10 text-slate-300 group-hover:bg-white/10 group-hover:text-white group-hover:border-white/15'
+          }`}
+        >
+          <MoreVertical className="w-4 h-4" aria-hidden="true" />
+        </span>
       </button>
 
       <AnchoredPopover

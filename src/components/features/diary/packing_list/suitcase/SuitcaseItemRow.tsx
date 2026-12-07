@@ -136,43 +136,56 @@ export const SuitcaseItemRow: React.FC<SuitcaseItemRowProps> = ({
         className="absolute inset-0 z-0 cursor-pointer border-0 bg-transparent p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/70 focus-visible:ring-inset"
       />
 
-      {!readOnly && reorderEnabled && (
-        <button
-          type="button"
-          draggable
-          onPointerDown={() => setIsPressingGrip(true)}
-          onPointerUp={() => setIsPressingGrip(false)}
-          onPointerCancel={() => setIsPressingGrip(false)}
-          onPointerLeave={() => setIsPressingGrip(false)}
-          onDragStart={(e) => {
-            e.stopPropagation();
-            // L'intera riga diventa l'anteprima di trascinamento (non solo il grip): così
-            // si vede chiaramente quale oggetto si sta spostando. Il cursore resta agganciato
-            // al punto in cui si è iniziato a trascinare.
-            if (rowRef.current) {
-              const rect = rowRef.current.getBoundingClientRect();
-              e.dataTransfer.setDragImage(
-                rowRef.current,
-                e.clientX - rect.left,
-                e.clientY - rect.top,
-              );
-            }
-            setIsDragging(true);
-            onDragStart?.(e);
-          }}
-          onDragEnd={(e) => {
-            e.stopPropagation();
-            setIsPressingGrip(false);
-            setIsDragging(false);
-            onDragEnd?.();
-          }}
-          onClick={(e) => e.stopPropagation()}
-          className="relative z-[1] pointer-events-auto shrink-0 self-stretch flex items-center justify-center w-8 bg-slate-950/60 border-r border-white/[0.06] text-slate-600 hover:text-slate-400 hover:bg-slate-950/80 cursor-grab active:cursor-grabbing touch-manipulation transition-colors"
-          aria-label="Riordina oggetto"
-          title="Trascina per riordinare"
-        >
-          <GripVertical className="w-[15px] h-[15px]" />
-        </button>
+      {((!readOnly && reorderEnabled) || item.is_ai_suggestion) && (
+        <div className="relative z-[1] pointer-events-none shrink-0 self-stretch w-8 rounded-l-xl bg-slate-950/60 border-r border-white/[0.06]">
+          {!readOnly && reorderEnabled && (
+            <button
+              type="button"
+              draggable
+              onPointerDown={() => setIsPressingGrip(true)}
+              onPointerUp={() => setIsPressingGrip(false)}
+              onPointerCancel={() => setIsPressingGrip(false)}
+              onPointerLeave={() => setIsPressingGrip(false)}
+              onDragStart={(e) => {
+                e.stopPropagation();
+                // L'intera riga diventa l'anteprima di trascinamento (non solo il grip): così
+                // si vede chiaramente quale oggetto si sta spostando. Il cursore resta agganciato
+                // al punto in cui si è iniziato a trascinare.
+                if (rowRef.current) {
+                  const rect = rowRef.current.getBoundingClientRect();
+                  e.dataTransfer.setDragImage(
+                    rowRef.current,
+                    e.clientX - rect.left,
+                    e.clientY - rect.top,
+                  );
+                }
+                setIsDragging(true);
+                onDragStart?.(e);
+              }}
+              onDragEnd={(e) => {
+                e.stopPropagation();
+                setIsPressingGrip(false);
+                setIsDragging(false);
+                onDragEnd?.();
+              }}
+              onClick={(e) => e.stopPropagation()}
+              className="pointer-events-auto w-full h-full flex items-center justify-center text-slate-600 hover:text-slate-400 hover:bg-slate-950/80 cursor-grab active:cursor-grabbing touch-manipulation transition-colors"
+              aria-label="Riordina oggetto"
+              title="Trascina per riordinare"
+            >
+              <GripVertical className="w-[15px] h-[15px]" />
+            </button>
+          )}
+          {item.is_ai_suggestion && (
+            <span
+              className="pointer-events-none absolute top-1 left-1/2 -translate-x-1/2 flex items-center justify-center"
+              title="Suggerimento AI"
+            >
+              <Sparkles className="w-2.5 h-2.5 text-amber-500 animate-pulse" aria-hidden="true" />
+              <span className="sr-only">Suggerimento AI</span>
+            </span>
+          )}
+        </div>
       )}
 
       <div className="relative z-[1] pointer-events-none flex items-center gap-1.5 sm:gap-3 px-2 sm:px-3 py-1.5 lg:py-2.5 flex-1 min-w-0 min-h-[4rem] lg:min-h-0">
@@ -228,57 +241,15 @@ export const SuitcaseItemRow: React.FC<SuitcaseItemRowProps> = ({
           </button>
         )}
 
-        {/* NOME + QUANTITÀ: su mobile/tablet la quantità va SOTTO il nome (riga compatta);
-          su desktop (lg+) restano in linea come prima. */}
-        <div className="flex-1 min-w-0 flex flex-col gap-1 lg:flex-row lg:items-center lg:gap-3">
+        {/* NOME CENTRATO: occupa lo spazio centrale disponibile tra checkbox/fascia sinistra e controlli destri */}
+        <div className="flex-1 min-w-0 flex items-center justify-center">
           <span
-            className={`min-w-0 lg:flex-1 text-base font-medium transition-colors flex items-center gap-2 ${
+            className={`min-w-0 max-w-full text-base font-medium transition-colors flex items-center justify-center ${
               item.is_checked ? 'text-slate-400' : 'text-slate-200'
             }`}
           >
-            <span className="truncate">{item.name}</span>
+            <span className="truncate text-center">{item.name}</span>
           </span>
-
-          {!item.is_ai_suggestion && !readOnly && (
-            <div
-              className="pointer-events-auto flex flex-row items-center self-start lg:self-auto shrink-0 rounded-lg border border-white/10 bg-slate-900/60 overflow-hidden"
-              role="group"
-              aria-label="Quantità"
-            >
-              <button
-                type="button"
-                onClick={() => adjustQuantity(-1)}
-                disabled={effectiveQuantity <= 1}
-                className="flex items-center justify-center w-11 h-11 md:w-10 md:h-10 lg:w-7 lg:h-7 text-slate-400 hover:text-white hover:bg-white/10 transition-all disabled:opacity-30 disabled:cursor-not-allowed touch-manipulation"
-                aria-label="Diminuisci quantità"
-              >
-                <Minus className="w-3.5 h-3.5" />
-              </button>
-              <input
-                type="text"
-                inputMode="numeric"
-                pattern="[0-9]*"
-                value={quantityInput ?? String(quantity)}
-                onChange={(e) => setQuantityInput(sanitizeQuantityDigits(e.target.value))}
-                onBlur={() => commitQuantity(quantityInput ?? String(quantity))}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.currentTarget.blur();
-                  }
-                }}
-                className="w-11 md:w-10 lg:w-7 h-11 md:h-10 lg:h-7 bg-transparent border-x border-y-0 border-white/10 text-center text-sm font-semibold text-slate-200 focus:outline-none focus:bg-white/5"
-                aria-label="Quantità oggetto"
-              />
-              <button
-                type="button"
-                onClick={() => adjustQuantity(1)}
-                className="flex items-center justify-center w-11 h-11 md:w-10 md:h-10 lg:w-7 lg:h-7 text-slate-400 hover:text-white hover:bg-white/10 transition-all touch-manipulation"
-                aria-label="Aumenta quantità"
-              >
-                <Plus className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
         </div>
 
         {override && (
@@ -325,50 +296,80 @@ export const SuitcaseItemRow: React.FC<SuitcaseItemRowProps> = ({
             </div>
           )}
 
-        {item.is_ai_suggestion ? (
-          <div className="flex items-center gap-1.5 px-1">
-            <div
-              className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/20 shadow-sm shrink-0"
-              title="Suggerimento AI"
-            >
-              <Sparkles className="w-3 h-3 text-amber-500 animate-pulse" />
-              <span className="text-[9px] font-black uppercase text-amber-600/80 tracking-widest">
-                AI
-              </span>
+        {!readOnly &&
+          (item.is_ai_suggestion ? (
+            <div className="flex items-center gap-0.5 md:gap-1.5 px-0.5 md:px-1 shrink-0">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onUpdate(item.id, { is_ai_suggestion: false, accepted_from_ai: true });
+                }}
+                className="pointer-events-auto group/accept inline-flex items-center justify-center min-w-[44px] min-h-[44px] w-11 h-11 md:min-w-0 md:min-h-0 md:w-auto md:h-auto rounded-lg touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/70"
+                title="Accetta Suggerimento"
+                aria-label="Accetta suggerimento AI"
+              >
+                <span className="inline-flex items-center justify-center w-8 h-8 md:w-auto md:h-auto md:p-1.5 rounded-lg bg-emerald-500/10 text-emerald-500 group-hover/accept:bg-emerald-500 group-hover/accept:text-white transition-all shadow-sm border border-emerald-500/20">
+                  <Check className="w-3.5 h-3.5 md:w-4 md:h-4 stroke-[3]" />
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDelete(item.id);
+                }}
+                className="pointer-events-auto group/reject inline-flex items-center justify-center min-w-[44px] min-h-[44px] w-11 h-11 md:min-w-0 md:min-h-0 md:w-auto md:h-auto rounded-lg touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/70"
+                title="Rifiuta Suggerimento"
+                aria-label="Rifiuta suggerimento AI"
+              >
+                <span className="inline-flex items-center justify-center w-8 h-8 md:w-auto md:h-auto md:p-1.5 rounded-lg bg-red-500/10 text-red-400 group-hover/reject:bg-red-500 group-hover/reject:text-white transition-all shadow-sm border border-red-500/20">
+                  <X className="w-3.5 h-3.5 md:w-4 md:h-4 stroke-[3]" />
+                </span>
+              </button>
             </div>
-
-            {!readOnly && (
-              <>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onUpdate(item.id, { is_ai_suggestion: false, accepted_from_ai: true });
+          ) : (
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 empty:hidden mr-1.5 lg:mr-0">
+              <div
+                className="pointer-events-auto flex flex-row items-stretch shrink-0 rounded-lg border border-white/10 bg-slate-900/60 overflow-hidden"
+                role="group"
+                aria-label="Quantità"
+              >
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  value={quantityInput ?? String(quantity)}
+                  onChange={(e) => setQuantityInput(sanitizeQuantityDigits(e.target.value))}
+                  onBlur={() => commitQuantity(quantityInput ?? String(quantity))}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.currentTarget.blur();
+                    }
                   }}
-                  className="pointer-events-auto inline-flex items-center justify-center min-h-11 min-w-11 p-0 md:min-h-0 md:min-w-0 md:p-1.5 rounded-lg bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500 hover:text-white transition-all shadow-sm border border-emerald-500/20 touch-manipulation"
-                  title="Accetta Suggerimento"
-                  aria-label="Accetta suggerimento AI"
-                >
-                  <Check className="w-4 h-4 stroke-[3]" />
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onDelete(item.id);
-                  }}
-                  className="pointer-events-auto inline-flex items-center justify-center min-h-11 min-w-11 p-0 md:min-h-0 md:min-w-0 md:p-1.5 rounded-lg bg-red-500/10 text-red-400 hover:bg-red-500 hover:text-white transition-all shadow-sm border border-red-500/20 touch-manipulation"
-                  title="Rifiuta Suggerimento"
-                  aria-label="Rifiuta suggerimento AI"
-                >
-                  <X className="w-4 h-4 stroke-[3]" />
-                </button>
-              </>
-            )}
-          </div>
-        ) : (
-          !readOnly && (
-            <div className="flex flex-col md:flex-row items-center gap-1 shrink-0 empty:hidden mr-1.5 lg:mr-0">
+                  className="w-8 lg:w-7 h-14 lg:h-[30px] bg-transparent border-r border-y-0 border-l-0 border-white/10 text-center text-sm font-semibold text-slate-200 focus:outline-none focus:bg-white/5"
+                  aria-label="Quantità oggetto"
+                />
+                <div className="flex flex-col">
+                  <button
+                    type="button"
+                    onClick={() => adjustQuantity(1)}
+                    className="flex items-center justify-center w-8 h-7 lg:w-6 lg:h-[15px] border-b border-white/10 text-slate-400 hover:text-white hover:bg-white/10 transition-all touch-manipulation"
+                    aria-label="Aumenta quantità"
+                  >
+                    <Plus className="w-3.5 h-3.5 lg:w-2.5 lg:h-2.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => adjustQuantity(-1)}
+                    disabled={effectiveQuantity <= 1}
+                    className="flex items-center justify-center w-8 h-7 lg:w-6 lg:h-[15px] text-slate-400 hover:text-white hover:bg-white/10 transition-all disabled:opacity-30 disabled:cursor-not-allowed touch-manipulation"
+                    aria-label="Diminuisci quantità"
+                  >
+                    <Minus className="w-3.5 h-3.5 lg:w-2.5 lg:h-2.5" />
+                  </button>
+                </div>
+              </div>
               {moveTargets && moveTargets.length > 0 && onMoveToCategory && (
                 <div className="pointer-events-auto">
                   <MoveItemCategoryPopover targets={moveTargets} onSelect={onMoveToCategory} />
@@ -388,8 +389,7 @@ export const SuitcaseItemRow: React.FC<SuitcaseItemRowProps> = ({
                 <MinusCircle className="w-4 h-4" />
               </button>
             </div>
-          )
-        )}
+          ))}
       </div>
     </div>
   );

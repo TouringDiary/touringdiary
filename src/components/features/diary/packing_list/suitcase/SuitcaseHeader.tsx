@@ -3,11 +3,11 @@ import {
   ChevronLeft,
   CloudOff,
   Edit2,
+  Eye,
   Layout,
   Link2,
   Redo2,
   Save,
-  Search,
   Sparkles,
   Trash2,
   Undo2,
@@ -34,12 +34,14 @@ import {
 import { TemplateCategoryIcon } from './SuitcaseUtils';
 
 /**
- * Cella quadrata condivisa dei 4 pulsanti azione mobile (Undo, Redo, Visualizza/Modifica, Azione).
- * Riusa i token già presenti nell'header (bg-slate-800/50, border-white/10, rounded-xl) così la
- * griglia 2×2 risulta perfettamente regolare e coerente con il resto dei pulsanti.
+ * Cella touch condivisa (44×44px) dei pulsanti azione mobile (Undo, Redo, Visualizza/Modifica):
+ * mantiene l'area interattiva accessibile ma racchiude un box visivo compatto (32×32px).
  */
 const MOBILE_ACTION_BTN_CLASS =
-  'inline-flex items-center justify-center w-11 h-11 shrink-0 rounded-xl border border-white/10 bg-slate-800/50 text-slate-300 hover:bg-white/10 hover:text-white transition-all shadow-lg disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-slate-800/50 disabled:hover:text-slate-300';
+  'group inline-flex items-center justify-center w-11 h-11 shrink-0 rounded-xl touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/70 disabled:opacity-50 disabled:cursor-not-allowed';
+
+const MOBILE_ACTION_VISUAL_CLASS =
+  'inline-flex items-center justify-center w-8 h-8 rounded-lg border border-white/10 bg-slate-800/50 text-slate-300 group-hover:bg-white/10 group-hover:text-white group-disabled:group-hover:bg-slate-800/50 group-disabled:group-hover:text-slate-300 transition-all shadow-md';
 
 export type ItineraryLinkStatus = 'linked' | 'unlinked' | 'unverified';
 
@@ -254,27 +256,27 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
   const isViewer = panelViewMode === 'viewer';
 
   const undoRedoGroup = (
-    <div className="flex items-center rounded-xl border border-white/10 bg-slate-800/50 overflow-hidden shrink-0">
+    <div className="flex items-center rounded-lg border border-white/10 bg-slate-800/50 overflow-hidden shrink-0">
       <button
         type="button"
         onClick={performUndo}
         disabled={!canUndo}
-        className={`p-2 md:p-2.5 transition-all ${canUndo ? 'text-slate-300 hover:bg-white/10 hover:text-white' : 'text-slate-600 opacity-50 cursor-not-allowed'}`}
+        className={`p-1.5 md:p-2 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-400/70 ${canUndo ? 'text-slate-300 hover:bg-white/10 hover:text-white' : 'text-slate-600 opacity-50 cursor-not-allowed'}`}
         title="Annulla (Ctrl+Z)"
         aria-label="Annulla"
       >
-        <Undo2 className="w-4 h-4 md:w-5 md:h-5" />
+        <Undo2 className="w-4 h-4" />
       </button>
       <div className="w-px self-stretch bg-white/10 shrink-0" aria-hidden />
       <button
         type="button"
         onClick={performRedo}
         disabled={!canRedo}
-        className={`p-2 md:p-2.5 transition-all ${canRedo ? 'text-slate-300 hover:bg-white/10 hover:text-white' : 'text-slate-600 opacity-50 cursor-not-allowed'}`}
+        className={`p-1.5 md:p-2 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-400/70 ${canRedo ? 'text-slate-300 hover:bg-white/10 hover:text-white' : 'text-slate-600 opacity-50 cursor-not-allowed'}`}
         title="Ripristina (Ctrl+Y)"
         aria-label="Ripristina"
       >
-        <Redo2 className="w-4 h-4 md:w-5 md:h-5" />
+        <Redo2 className="w-4 h-4" />
       </button>
     </div>
   );
@@ -290,7 +292,9 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
         aria-label="Usa Template"
         title="Usa Template"
       >
-        <Sparkles className="w-4 h-4 md:w-5 md:h-5 shrink-0" aria-hidden />
+        <span className={MOBILE_ACTION_VISUAL_CLASS}>
+          <Sparkles className="w-4 h-4 shrink-0" aria-hidden />
+        </span>
       </button>
     ) : canToggleViewMode && onSetViewMode ? (
       <button
@@ -300,17 +304,19 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
         aria-label={isViewer ? 'Modifica' : 'Visualizza'}
         title={isViewer ? 'Modifica' : 'Visualizza'}
       >
-        {isViewer ? (
-          <Wrench className="w-4 h-4 md:w-5 md:h-5 shrink-0" aria-hidden />
-        ) : (
-          <Search className="w-4 h-4 md:w-5 md:h-5 shrink-0" aria-hidden />
-        )}
+        <span className={MOBILE_ACTION_VISUAL_CLASS}>
+          {isViewer ? (
+            <Wrench className="w-4 h-4 shrink-0" aria-hidden />
+          ) : (
+            <Eye className="w-4 h-4 shrink-0" aria-hidden />
+          )}
+        </span>
       </button>
     ) : null;
 
   return (
     <div className="flex flex-col shrink-0 bg-slate-900/90 backdrop-blur-md border-b border-white/10 relative motion-reduce:[&_*]:transition-none motion-reduce:[&_*]:animate-none">
-      <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center px-4 md:px-6 min-h-[3.75rem] py-1.5 md:py-0 md:h-24 w-full gap-2 md:gap-4">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center px-4 md:px-6 min-h-[3.25rem] py-1 md:py-0 md:h-20 w-full gap-2 md:gap-4">
         <div className="flex items-center gap-3 md:gap-4 min-w-0 justify-self-start">
           {isDetailView ? (
             <button
@@ -632,7 +638,7 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
           {isDetailView &&
             activeSuitcase &&
             (viewModeMobileControl || (viewMode === 'editor' && !isReadOnlySession)) && (
-              <div className="flex flex-col items-end gap-1 lg:hidden">
+              <div className="flex flex-col items-end gap-0 lg:hidden">
                 {itineraryLinkStatus === 'unverified' && viewMode === 'editor' && (
                   <span
                     role="status"
@@ -642,7 +648,7 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
                   </span>
                 )}
                 {viewMode === 'editor' && !isReadOnlySession && (
-                  <div className="flex items-center gap-1">
+                  <div className="flex items-center gap-0">
                     <button
                       type="button"
                       onClick={performUndo}
@@ -651,7 +657,9 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
                       title="Annulla (Ctrl+Z)"
                       aria-label="Annulla"
                     >
-                      <Undo2 className="w-4 h-4 md:w-5 md:h-5" />
+                      <span className={MOBILE_ACTION_VISUAL_CLASS}>
+                        <Undo2 className="w-4 h-4" />
+                      </span>
                     </button>
                     <button
                       type="button"
@@ -661,11 +669,13 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
                       title="Ripristina (Ctrl+Y)"
                       aria-label="Ripristina"
                     >
-                      <Redo2 className="w-4 h-4 md:w-5 md:h-5" />
+                      <span className={MOBILE_ACTION_VISUAL_CLASS}>
+                        <Redo2 className="w-4 h-4" />
+                      </span>
                     </button>
                   </div>
                 )}
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-0">
                   {viewModeMobileControl}
                   {viewMode === 'editor' && !isReadOnlySession && (
                     <SuitcaseActionMenu
