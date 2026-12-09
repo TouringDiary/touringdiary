@@ -18,8 +18,8 @@ export const HiddenCategoriesPanel: React.FC<HiddenCategoriesPanelProps> = ({
   <div className="bg-slate-950/40 rounded-3xl border border-white/10 py-4 px-5 shadow-lg shadow-black/25 ring-1 ring-white/10 min-h-[5.5rem]">
     <div className="flex items-center justify-between gap-2 mb-3 px-1 min-w-0">
       <h4 className="text-[11px] font-black text-amber-400/90 uppercase tracking-widest flex items-center gap-2 min-w-0 whitespace-nowrap">
-        <span className="truncate">Categorie nascoste</span>
         <EyeOff className="w-3.5 h-3.5 text-amber-400/80 shrink-0" aria-hidden />
+        <span className="truncate">CATEGORIE NASCOSTE</span>
       </h4>
       {!readOnly && categories.length > 0 && (
         <button

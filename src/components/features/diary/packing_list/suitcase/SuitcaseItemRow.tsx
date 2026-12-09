@@ -2,6 +2,7 @@ import { Check, GripVertical, Minus, MinusCircle, Plus, Sparkles, X } from 'luci
 import type React from 'react';
 import { useEffect, useRef, useState } from 'react';
 import type { DisplayCategory } from '@/domain/packing/categorySetup';
+import { useBelowLg } from '@/hooks/ui/useBelowLg';
 import { affiliateTrackingService } from '@/services/affiliateTrackingService';
 import type { UpdateSuitcaseItemDto } from '@/services/suitcase/suitcaseItemsService';
 import type { RuntimeAffiliateProduct, SuitcaseItem } from '@/types/suitcase';
@@ -48,6 +49,7 @@ export const SuitcaseItemRow: React.FC<SuitcaseItemRowProps> = ({
   onDrop,
   onDragEnd,
 }) => {
+  const isBelowLg = useBelowLg();
   const quantity = item.quantity ?? 1;
   const [quantityInput, setQuantityInput] = useState<string | null>(null);
   const [isPressingGrip, setIsPressingGrip] = useState(false);
@@ -108,6 +110,54 @@ export const SuitcaseItemRow: React.FC<SuitcaseItemRowProps> = ({
       onUpdate(item.id, { quantity: next });
     }
   };
+
+  const quantityInputControl = (
+    <input
+      key="quantity"
+      type="text"
+      inputMode="numeric"
+      pattern="[0-9]*"
+      value={quantityInput ?? String(quantity)}
+      onChange={(e) => setQuantityInput(sanitizeQuantityDigits(e.target.value))}
+      onBlur={() => commitQuantity(quantityInput ?? String(quantity))}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.currentTarget.blur();
+        }
+      }}
+      className="row-span-2 w-8 lg:row-span-1 lg:w-7 h-14 lg:h-[30px] bg-transparent border-r border-y-0 border-l-0 border-white/10 text-center text-sm font-semibold text-slate-200 focus:outline-none focus:bg-white/5"
+      aria-label="Quantità oggetto"
+    />
+  );
+
+  const incrementQuantityControl = (
+    <button
+      key="increment"
+      type="button"
+      onClick={() => adjustQuantity(1)}
+      className="flex items-center justify-center w-8 h-7 lg:w-6 lg:h-[30px] border-b border-white/10 lg:border-b-0 text-slate-400 hover:text-white hover:bg-white/10 transition-all touch-manipulation"
+      aria-label="Aumenta quantità"
+    >
+      <Plus className="w-3.5 h-3.5 lg:w-2.5 lg:h-2.5" />
+    </button>
+  );
+
+  const decrementQuantityControl = (
+    <button
+      key="decrement"
+      type="button"
+      onClick={() => adjustQuantity(-1)}
+      disabled={effectiveQuantity <= 1}
+      className="flex items-center justify-center w-8 h-7 lg:w-6 lg:h-[30px] lg:border-r border-white/10 text-slate-400 hover:text-white hover:bg-white/10 transition-all disabled:opacity-30 disabled:cursor-not-allowed touch-manipulation"
+      aria-label="Diminuisci quantità"
+    >
+      <Minus className="w-3.5 h-3.5 lg:w-2.5 lg:h-2.5" />
+    </button>
+  );
+
+  const quantityControls = isBelowLg
+    ? [quantityInputControl, incrementQuantityControl, decrementQuantityControl]
+    : [decrementQuantityControl, quantityInputControl, incrementQuantityControl];
 
   return (
     <div
@@ -320,44 +370,11 @@ export const SuitcaseItemRow: React.FC<SuitcaseItemRowProps> = ({
           ) : (
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 empty:hidden mr-1.5 lg:mr-0">
               <div
-                className="pointer-events-auto flex flex-row items-stretch shrink-0 rounded-lg border border-white/10 bg-slate-900/60 overflow-hidden"
+                className="pointer-events-auto grid grid-cols-[auto_auto] grid-rows-[repeat(2,minmax(0,1fr))] items-stretch shrink-0 rounded-lg border border-white/10 bg-slate-900/60 overflow-hidden lg:flex lg:flex-row"
                 role="group"
                 aria-label="Quantità"
               >
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  pattern="[0-9]*"
-                  value={quantityInput ?? String(quantity)}
-                  onChange={(e) => setQuantityInput(sanitizeQuantityDigits(e.target.value))}
-                  onBlur={() => commitQuantity(quantityInput ?? String(quantity))}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.currentTarget.blur();
-                    }
-                  }}
-                  className="w-8 lg:w-7 h-14 lg:h-[30px] bg-transparent border-r border-y-0 border-l-0 border-white/10 text-center text-sm font-semibold text-slate-200 focus:outline-none focus:bg-white/5"
-                  aria-label="Quantità oggetto"
-                />
-                <div className="flex flex-col">
-                  <button
-                    type="button"
-                    onClick={() => adjustQuantity(1)}
-                    className="flex items-center justify-center w-8 h-7 lg:w-6 lg:h-[15px] border-b border-white/10 text-slate-400 hover:text-white hover:bg-white/10 transition-all touch-manipulation"
-                    aria-label="Aumenta quantità"
-                  >
-                    <Plus className="w-3.5 h-3.5 lg:w-2.5 lg:h-2.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => adjustQuantity(-1)}
-                    disabled={effectiveQuantity <= 1}
-                    className="flex items-center justify-center w-8 h-7 lg:w-6 lg:h-[15px] text-slate-400 hover:text-white hover:bg-white/10 transition-all disabled:opacity-30 disabled:cursor-not-allowed touch-manipulation"
-                    aria-label="Diminuisci quantità"
-                  >
-                    <Minus className="w-3.5 h-3.5 lg:w-2.5 lg:h-2.5" />
-                  </button>
-                </div>
+                {quantityControls}
               </div>
               {moveTargets && moveTargets.length > 0 && onMoveToCategory && (
                 <div className="pointer-events-auto">

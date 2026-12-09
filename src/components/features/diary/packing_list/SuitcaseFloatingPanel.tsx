@@ -68,7 +68,7 @@ export const SuitcaseFloatingPanel: React.FC<Props> = ({
       data-focus-surface={FOCUS_SURFACE_ATTR.focusActive}
       className={`
         fixed bottom-0 left-0 right-0 flex flex-col min-h-0 lg:h-[70vh] pointer-events-auto
-        bg-slate-900 border-t border-indigo-500/20 rounded-t-3xl shadow-2xl
+        bg-slate-900 rounded-t-3xl shadow-2xl
         ${SLIDE_PANEL_TRANSITION_CLASS}
         ${slidePanelTransformClass(shell.isPanelRaised)}
         ${slidePanelEaseClass(shell.isClosing)}

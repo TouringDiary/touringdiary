@@ -3,7 +3,7 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronUp,
-  Eye,
+  EyeOff,
   FolderX,
   Package,
   Plus,
@@ -145,7 +145,7 @@ export const CategorySection: React.FC<CategorySectionProps> = ({
             className="w-8 h-8 md:w-9 md:h-9 rounded-full bg-slate-900/50 hover:bg-amber-500/10 text-amber-400/80 hover:text-amber-400 flex items-center justify-center transition-all disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-slate-900/50 disabled:hover:text-amber-400/80"
             title={readOnly ? 'Non disponibile in sola lettura' : 'Nascondi categoria'}
           >
-            <Eye className="w-3.5 h-3.5 md:w-4 md:h-4" />
+            <EyeOff className="w-3.5 h-3.5 md:w-4 md:h-4" />
           </button>
           <button
             type="button"

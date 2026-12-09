@@ -7,7 +7,6 @@ import {
   Layout,
   Link2,
   Redo2,
-  Save,
   Sparkles,
   Trash2,
   Undo2,
@@ -16,7 +15,6 @@ import {
 } from 'lucide-react';
 import type React from 'react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { DocumentSaveStatus } from '@/components/save/DocumentSaveStatus';
 import { SaveMenuPopover } from '@/components/save/SaveMenuPopover';
 import { CloseButton } from '@/components/ui/controls/CloseButton';
 import type { DocumentSavePhase } from '@/domain/save/documentSaveTypes';
@@ -31,6 +29,7 @@ import {
   getAscentProgressColor,
   SuitcaseAscentProgressIndicator,
 } from './SuitcaseAscentProgressIndicator';
+import { SuitcaseSaveBadge } from './SuitcaseSaveBadge';
 import { TemplateCategoryIcon } from './SuitcaseUtils';
 
 /**
@@ -357,7 +356,7 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
                           e.preventDefault();
                           e.currentTarget.blur();
                         }}
-                        className="flex-1 min-w-0 bg-slate-800 border border-indigo-500/50 rounded-lg px-2 py-1 text-base font-bold text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                        className="flex-1 min-w-0 bg-slate-800 border border-indigo-500/50 rounded-lg px-2 py-1 text-base font-bold font-display text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
                       />
                     ) : isReadOnlySession ? (
                       <h2 className="flex-1 min-w-0 text-base font-bold text-slate-50 truncate">
@@ -367,7 +366,7 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
                       <button
                         type="button"
                         onClick={onEditTitle}
-                        className="flex-1 min-w-0 text-base font-bold text-slate-50 truncate text-left bg-transparent border-0 p-0 cursor-pointer hover:text-indigo-400 transition-colors rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40"
+                        className="flex-1 min-w-0 text-base font-bold font-display text-slate-50 truncate text-left bg-transparent border-0 p-0 cursor-pointer hover:text-indigo-400 transition-colors rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40"
                       >
                         {activeSuitcase.title}
                       </button>
@@ -394,17 +393,9 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
                           </span>
                         </span>
                       )}
-                      {!isGuest && savedDisplayTs && (
-                        <span className="flex items-center gap-1.5 text-[10px] font-medium text-slate-400 tabular-nums">
-                          <Save className="w-3 h-3 shrink-0 text-slate-500" aria-hidden />
-                          <span className="truncate">
-                            Salvato il {formatItalianDateTime(savedDisplayTs)}
-                          </span>
-                        </span>
-                      )}
                     </div>
                     <div
-                      className={`absolute inset-0 flex items-center gap-2 min-w-0 transition-opacity duration-300 ${
+                      className={`absolute inset-0 flex min-w-0 items-center gap-1 transition-opacity duration-300 ${
                         showInfo ? 'opacity-0 pointer-events-none' : 'opacity-100'
                       }`}
                       aria-hidden={showInfo}
@@ -419,7 +410,7 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
                       >
                         {progressPerc}%
                       </span>
-                      <div className="w-14 shrink-0" aria-hidden>
+                      <div className="w-14 min-w-5 max-w-14 flex-1" aria-hidden>
                         <SuitcaseAscentProgressIndicator progressPerc={progressPerc} />
                       </div>
                       <span
@@ -430,12 +421,95 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
                         <span className="text-slate-400 font-bold mx-0.5">/</span>
                         {totalCount}
                       </span>
+                      {!showInfo && viewMode === 'editor' && !isReadOnlySession && !isGuest && (
+                        <SuitcaseSaveBadge
+                          documentId={activeSuitcase.id}
+                          phase={savePhase}
+                          lastSavedAt={lastSavedAt}
+                          lastError={lastSaveError}
+                        />
+                      )}
                     </div>
                   </div>
                 </div>
 
-                {/* Desktop: layout originale */}
-                <div className="hidden md:flex items-center gap-4 flex-wrap min-w-0 w-full">
+                {/* Desktop (lg+): titolo e data su due righe nel contenitore esistente. */}
+                <div className="hidden min-w-0 w-full flex-col justify-center gap-1 lg:flex">
+                  <div className="group flex min-w-0 items-center gap-3">
+                    <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-indigo-500/10 p-2.5 text-indigo-400">
+                      <TemplateCategoryIcon
+                        template={activeSuitcase}
+                        className="text-2xl flex items-center justify-center"
+                      />
+                    </span>
+                    {isEditingTitle && !isReadOnlySession ? (
+                      <input
+                        ref={titleInputOnDesktop ? titleInputRef : undefined}
+                        data-suitcase-title-input="desktop"
+                        value={tempTitle}
+                        aria-label="Nome valigia"
+                        onChange={(e) => onTitleChange(e.target.value)}
+                        onBlur={commitTitleOnBlur}
+                        onKeyDown={(e) => {
+                          if (e.key !== 'Enter') return;
+                          e.preventDefault();
+                          e.currentTarget.blur();
+                        }}
+                        className="w-full max-w-[400px] min-w-0 rounded-lg border border-indigo-500/50 bg-slate-800 px-3 py-1 text-xl font-bold font-display text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                      />
+                    ) : isReadOnlySession ? (
+                      <h2 className="flex min-w-0 items-center gap-2 truncate text-2xl font-bold text-slate-50">
+                        {activeSuitcase.title}
+                      </h2>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={onEditTitle}
+                        className="flex min-w-0 items-center gap-2 truncate border-0 bg-transparent p-0 text-left text-2xl font-bold font-display text-slate-50 transition-colors hover:text-indigo-400 cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40"
+                      >
+                        <span className="truncate">{activeSuitcase.title}</span>
+                        <span className="h-4 shrink-0 border-l border-white/15" aria-hidden />
+                        <Edit2 className="h-4 w-4 shrink-0 text-slate-400 transition-colors group-hover:text-indigo-400" />
+                      </button>
+                    )}
+                    {viewMode === 'editor' &&
+                      !isReadOnlySession &&
+                      onSave &&
+                      onSaveAs &&
+                      onAutosaveToggle && (
+                        <SaveMenuPopover
+                          isGuest={isGuest}
+                          autosaveEnabled={autosaveEnabled}
+                          canUseAutosave={canUseAutosave}
+                          onSave={onSave}
+                          onSaveAs={onSaveAs}
+                          onAutosaveToggle={onAutosaveToggle}
+                          onGuestAction={onGuestSaveAction}
+                          disabled={savePhase === 'saving'}
+                          className="shrink-0"
+                        />
+                      )}
+                    {viewMode === 'editor' && !isReadOnlySession && !isGuest && (
+                      <SuitcaseSaveBadge
+                        documentId={activeSuitcase.id}
+                        phase={savePhase}
+                        lastSavedAt={lastSavedAt}
+                        lastError={lastSaveError}
+                      />
+                    )}
+                  </div>
+                  {activeSuitcase.created_at && (
+                    <div className="flex min-w-0 items-center gap-1.5 pl-11 text-[10px] font-semibold text-slate-300 tabular-nums">
+                      <CalendarDays className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden />
+                      <span className="truncate">
+                        Creata il {formatItalianDateTime(activeSuitcase.created_at)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Tablet (md–lg): struttura precedente, con stato cloud raggiungibile al tocco. */}
+                <div className="hidden min-w-0 w-full flex-wrap items-center gap-4 md:flex lg:hidden">
                   <div className="flex items-center gap-2 group min-w-0 flex-1">
                     <TemplateCategoryIcon
                       template={activeSuitcase}
@@ -454,7 +528,7 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
                           e.preventDefault();
                           e.currentTarget.blur();
                         }}
-                        className="bg-slate-800 border border-indigo-500/50 rounded-lg px-3 py-1 text-xl font-bold text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 w-full max-w-[400px]"
+                        className="bg-slate-800 border border-indigo-500/50 rounded-lg px-3 py-1 text-xl font-bold font-display text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 w-full max-w-[400px]"
                       />
                     ) : isReadOnlySession ? (
                       <h2 className="text-2xl font-bold text-slate-50 truncate flex items-center gap-2 min-w-0">
@@ -464,7 +538,7 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
                       <button
                         type="button"
                         onClick={onEditTitle}
-                        className="text-2xl font-bold text-slate-50 truncate flex items-center gap-2 min-w-0 text-left bg-transparent border-0 p-0 cursor-pointer hover:text-indigo-400 transition-colors rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40"
+                        className="text-2xl font-bold font-display text-slate-50 truncate flex items-center gap-2 min-w-0 text-left bg-transparent border-0 p-0 cursor-pointer hover:text-indigo-400 transition-colors rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/40"
                       >
                         {activeSuitcase.title}
                         <Edit2 className="w-4 h-4 text-slate-400 group-hover:text-indigo-400 transition-colors shrink-0" />
@@ -490,20 +564,8 @@ export const SuitcaseHeader: React.FC<SuitcaseHeaderProps> = ({
                   </div>
                 </div>
 
-                <div className="hidden md:block ml-1 min-w-0">
-                  <DocumentSaveStatus
-                    phase={savePhase}
-                    lastSavedAt={lastSavedAt}
-                    lastError={lastSaveError}
-                    isGuest={isGuest}
-                    fallbackSavedAt={serverSavedAt}
-                    dateFormat="datetime"
-                    className="!normal-case !tracking-normal text-slate-500 font-medium"
-                  />
-                </div>
-
                 {activeSuitcase.created_at && (
-                  <div className="hidden md:flex flex-col items-start sm:flex-row sm:items-center gap-1 sm:gap-3 md:gap-4 text-[10px] font-semibold text-slate-300 tabular-nums ml-1">
+                  <div className="hidden md:flex lg:hidden flex-col items-start sm:flex-row sm:items-center gap-1 sm:gap-3 md:gap-4 text-[10px] font-semibold text-slate-300 tabular-nums ml-1">
                     <span className="flex items-center gap-1.5">
                       <span title="Data creazione">
                         <CalendarDays className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden />

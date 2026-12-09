@@ -11,6 +11,7 @@ import {
   setCategoryEnabled,
 } from '@/domain/packing/categorySetup';
 import { buildGroupedItemsByCategory } from '@/domain/packing/itemDisplayOrder';
+import type { DocumentSavePhase } from '@/domain/save/documentSaveTypes';
 import { useBelowLg } from '@/hooks/ui/useBelowLg';
 import { useHideOnScrollDown } from '@/hooks/ui/useHideOnScrollDown';
 import type { GetAiCandidatesOptions } from '@/hooks/useSuitcaseSystem';
@@ -122,6 +123,12 @@ interface SuitcaseEditorViewProps {
    *  Se non fornita, il componente usa uno stato locale (comportamento legacy). */
   aiModalOpen?: boolean;
   onAiModalOpenChange?: (open: boolean) => void;
+  saveBadge?: {
+    documentId: string;
+    phase: DocumentSavePhase;
+    lastSavedAt: number | null;
+    lastError: string | null;
+  };
 }
 
 export const SuitcaseEditorView: React.FC<SuitcaseEditorViewProps> = ({
@@ -170,6 +177,7 @@ export const SuitcaseEditorView: React.FC<SuitcaseEditorViewProps> = ({
   onCategorySetupOverlayChange,
   aiModalOpen,
   onAiModalOpenChange,
+  saveBadge,
 }) => {
   const isTd = isTdTemplate(suitcase);
   const guestDraftIsTemplate = getDraftWorkspaceKind(suitcase) === 'user_template';
@@ -628,6 +636,7 @@ export const SuitcaseEditorView: React.FC<SuitcaseEditorViewProps> = ({
               onRestoreHidden={handleRestoreHiddenCategory}
               onRestoreAllHidden={handleShowAllHidden}
               progress={suitcaseProgress}
+              saveBadge={saveBadge}
             />
 
             {isAddingNewCategory && !readOnly && (

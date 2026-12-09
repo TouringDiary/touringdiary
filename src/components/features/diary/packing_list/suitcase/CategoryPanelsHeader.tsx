@@ -1,7 +1,9 @@
 import type React from 'react';
 import type { DisplayCategory } from '@/domain/packing/categorySetup';
+import type { DocumentSavePhase } from '@/domain/save/documentSaveTypes';
 import { HiddenCategoriesPanel } from './HiddenCategoriesPanel';
 import { OptionalCategoriesPanel } from './OptionalCategoriesPanel';
+import { SuitcaseSaveBadge } from './SuitcaseSaveBadge';
 import { SuitcaseToolbarProgressBox } from './SuitcaseToolbarProgressBox';
 
 type CategoryPanelsHeaderProps = {
@@ -15,6 +17,12 @@ type CategoryPanelsHeaderProps = {
     checked: number;
     total: number;
     percentage: number;
+  };
+  saveBadge?: {
+    documentId: string;
+    phase: DocumentSavePhase;
+    lastSavedAt: number | null;
+    lastError: string | null;
   };
 };
 
@@ -30,6 +38,7 @@ export const CategoryPanelsHeader: React.FC<CategoryPanelsHeaderProps> = ({
   onRestoreHidden,
   onRestoreAllHidden,
   progress,
+  saveBadge,
 }) => (
   <>
     {/* Mobile (<md): pannelli sempre in cima allo scroll; non sticky. */}
@@ -59,12 +68,20 @@ export const CategoryPanelsHeader: React.FC<CategoryPanelsHeaderProps> = ({
         onRestoreAll={onRestoreAllHidden}
         readOnly={readOnly}
       />
-      <SuitcaseToolbarProgressBox
-        checkedCount={progress.checked}
-        totalCount={progress.total}
-        progressPerc={progress.percentage}
-        variant="panels"
-      />
+      <div className="flex items-center gap-1.5">
+        <SuitcaseToolbarProgressBox
+          checkedCount={progress.checked}
+          totalCount={progress.total}
+          progressPerc={progress.percentage}
+          variant="panels"
+          mobileSingleRow
+        />
+        {saveBadge && (
+          <div className="hidden md:block lg:hidden">
+            <SuitcaseSaveBadge {...saveBadge} />
+          </div>
+        )}
+      </div>
     </div>
   </>
 );

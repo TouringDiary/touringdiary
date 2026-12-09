@@ -968,6 +968,22 @@ const SuitcaseFloatingPanelBodyContent: React.FC<SuitcaseFloatingPanelBodyConten
             return (
               <SuitcaseEditorView
                 suitcase={suitcase}
+                saveBadge={
+                  data.panelState.viewMode === 'editor' &&
+                  !isGuest &&
+                  !activeSuitcaseIsTdTemplate &&
+                  !isUserTemplate(suitcase) &&
+                  !isDraftWorkspaceId(suitcaseId) &&
+                  canModifyActiveSuitcase &&
+                  !collaborationReadOnly
+                    ? {
+                        documentId: suitcaseId,
+                        phase: suitcaseDocumentSave.phase,
+                        lastSavedAt: suitcaseDocumentSave.lastSavedAt,
+                        lastError: suitcaseDocumentSave.lastError,
+                      }
+                    : undefined
+                }
                 readOnly={
                   data.panelState.viewMode === 'viewer' ||
                   activeSuitcaseIsTdTemplate ||
