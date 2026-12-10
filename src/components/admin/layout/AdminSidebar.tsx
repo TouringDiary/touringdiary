@@ -99,19 +99,27 @@ export const AdminSidebar = ({
       className={`w-full flex items-center justify-between px-3 py-2 min-h-11 rounded-lg transition-all ${active ? 'bg-indigo-600 text-white shadow-md font-bold text-sm' : `${sidebarLinkClass} hover:bg-slate-800 hover:text-white`}`}
     >
       <div
-        className={`flex gap-3 min-w-0 ${multilineLabel ? 'flex-1 items-start' : 'items-center'}`}
+        className={`flex flex-1 gap-3 min-w-0 ${multilineLabel ? 'items-start' : 'items-center'}`}
       >
         <Icon className={`w-4 h-4 shrink-0 ${multilineLabel ? 'mt-0.5' : ''}`} />
-        <span className={multilineLabel ? 'text-left leading-snug' : undefined}>{label}</span>
+        <span className={`min-w-0 ${multilineLabel ? 'text-left leading-snug' : ''}`}>{label}</span>
       </div>
       {badgeCount && badgeCount > 0 ? (
         <CountBadge
           count={badgeCount}
           max={99}
           size="md"
-          variant={id === 'sponsors' ? 'red-ring' : 'rose'}
+          variant="rose"
           shape="pill"
           pulse
+          style={{
+            width: 32,
+            height: 22,
+            minWidth: 32,
+            maxWidth: 32,
+            padding: 0,
+            fontSize: 9,
+          }}
         />
       ) : null}
     </button>
